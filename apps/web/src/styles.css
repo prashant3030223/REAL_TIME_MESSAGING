@@ -2205,13 +2205,50 @@ html.rm * {
   }
 
   .app.pg {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .page {
     grid-column: 1;
+    min-width: 0;
     border-radius: 0;
     padding: 20px 16px 100px;
+  }
+
+  .people-page {
+    overflow-x: hidden;
+    padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .people-page .seg,
+  .people-page .cols,
+  .people-page .cardx,
+  .people-page .search {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .people-page .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .people-page .pr {
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .people-page .pr > :nth-child(2) {
+    min-width: 0;
+  }
+
+  .people-page .pr b,
+  .people-page .pr small {
+    overflow-wrap: anywhere;
+  }
+
+  .people-page .pr > button {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
 }

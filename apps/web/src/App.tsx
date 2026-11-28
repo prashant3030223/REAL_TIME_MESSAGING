@@ -8527,7 +8527,11 @@ export function App() {
       </aside>
 
       {/* ===== Other Primary Pages (Calls, People, Workspace, Settings) ===== */}
-      <section className="page glass" id="page" hidden={activeTab === "chats"}>
+      <section
+        className={`page glass ${activeTab === "people" || activeTab === "spaces" ? "people-page" : ""}`}
+        id="page"
+        hidden={activeTab === "chats"}
+      >
         {/* --- Calls Page --- */}
         {activeTab === "calls" && (
           <>

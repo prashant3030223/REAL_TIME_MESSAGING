@@ -6858,6 +6858,8 @@ export function App() {
       <WhatsAppAuth
         isOpen
         onSignedIn={(user, isNewUser) => {
+          setActiveTab("chats");
+          setMobileChatOpen(false);
           setCurrentUserId(user.id);
           setUserProfile((previous) => {
             const uName = user.username.replace("@", "");

@@ -7267,11 +7267,6 @@ export function App() {
             aria-label="Toggle chat details"
           >
             <b>{currentChat.nick || currentChat.n}</b>
-            {currentChat.peerUsername && (
-              <small style={{ display: "block" }}>
-                @{currentChat.peerUsername.replace(/^@/, "")}
-              </small>
-            )}
             <small
               className={
                 (currentChat.type === "group" ? currentGroupOnlineCount > 0 : isContactOnline(currentChat.n)) || isTyping
@@ -8077,7 +8072,6 @@ export function App() {
           </div>
           <b className="info-name" style={{ fontSize: 18 }}>{currentChat.nick || currentChat.n}</b>
           <div className="sub info-profile-status" style={{ justifyContent: "center" }}>
-            {currentChat.peerUsername && <span>@{currentChat.peerUsername}</span>}
             <strong>
               {currentChat.blocked
                 ? "Blocked"

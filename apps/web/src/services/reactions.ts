@@ -1,5 +1,9 @@
 import type { Message } from "./types.js";
 
+export function isRemoteReaction(reactorId: string, currentUserId: string | null): boolean {
+  return currentUserId !== null && reactorId.toLowerCase() !== currentUserId.toLowerCase();
+}
+
 export function updateMessageReaction(
   reactions: Message["reactions"],
   emoji: string,

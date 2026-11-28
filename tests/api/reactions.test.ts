@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { updateMessageReaction } from "../../apps/web/src/services/reactions.js";
+import { isRemoteReaction, updateMessageReaction } from "../../apps/web/src/services/reactions.js";
+
+test("reaction feedback ignores self echoes while identity is loading or casing differs", () => {
+  assert.equal(isRemoteReaction("user-1", null), false);
+  assert.equal(isRemoteReaction("ABC-123", "abc-123"), false);
+  assert.equal(isRemoteReaction("user-2", "user-1"), true);
+});
 
 test("adding a reaction does not remove a user's other emoji reactions", () => {
   const reactions = updateMessageReaction(

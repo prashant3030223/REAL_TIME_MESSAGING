@@ -31,6 +31,7 @@ import { getSafeAvatar, MEMOJI_AVATARS } from "./services/avatars.js";
 import { createCompressedProfileAvatar } from "./services/avatarImage.js";
 import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
+import { isRemoteReaction } from "./services/reactions.js";
 import type { AvatarConfig } from "./services/avatarConfig.js";
 import type {
   CallParticipant,
@@ -3238,7 +3239,7 @@ export function App() {
           return updated ? { ...c, msgs } : c;
         })
       );
-      if (emoji && reactorId !== currentUserId) {
+      if (emoji && isRemoteReaction(reactorId, currentUserId)) {
         soundFx.playReaction();
         triggerBubbleReaction(messageId, emoji);
       }

@@ -1349,12 +1349,18 @@ export function App() {
   }, [incomingGroupInviteToken]);
 
   // Instagram-style Reaction Animation State
-  const [bubbleReactionPop, setBubbleReactionPop] = useState<{ msgId: string; emoji: string } | null>(null);
+  const [bubbleReactionPop, setBubbleReactionPop] = useState<{
+    msgId: string;
+    emoji: string;
+    animationId: number;
+  } | null>(null);
+  const bubbleReactionAnimationIdRef = useRef(0);
   const bubblePopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const triggerBubbleReaction = (msgId: string, emoji: string) => {
     triggerHaptic(15);
-    setBubbleReactionPop({ msgId, emoji });
+    bubbleReactionAnimationIdRef.current += 1;
+    setBubbleReactionPop({ msgId, emoji, animationId: bubbleReactionAnimationIdRef.current });
     if (bubblePopTimeoutRef.current) clearTimeout(bubblePopTimeoutRef.current);
     bubblePopTimeoutRef.current = setTimeout(() => {
       setBubbleReactionPop(null);
@@ -7376,7 +7382,7 @@ export function App() {
                 >
                   {/* Instagram-style Big Center Heart / Emoji Pop */}
                   {bubbleReactionPop?.msgId === m.id && (
-                    <div className="insta-bubble-heart" key={Date.now()}>
+                    <div className="insta-bubble-heart" key={bubbleReactionPop.animationId}>
                       {bubbleReactionPop.emoji}
                     </div>
                   )}

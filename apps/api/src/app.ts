@@ -84,7 +84,7 @@ export function createApp({
           scriptSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
           imgSrc: ["'self'", "data:", "blob:", "https://images.unsplash.com", "https://*.mzstatic.com"],
-          connectSrc: ["'self'", "ws:", "wss:", "https://itunes.apple.com"],
+          connectSrc: ["'self'", "ws:", "wss:", "https://itunes.apple.com", "https://*.itunes.apple.com"],
           fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
           mediaSrc: ["'self'", "blob:", "data:", "https:"],
           objectSrc: ["'none'"],

@@ -40,6 +40,11 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
+  // Let the browser request third-party images and media under the page's CSP.
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
   // Never intercept WebSocket or API calls
   if (url.pathname.startsWith("/ws") || url.pathname.startsWith("/api/")) {
     return;
@@ -81,7 +86,10 @@ self.addEventListener("fetch", (event) => {
           }
           return networkResponse;
         })
-        .catch(() => cachedResponse);
+        .catch(() => cachedResponse || new Response("This resource is unavailable offline.", {
+          status: 503,
+          headers: { "Content-Type": "text/plain" },
+        }));
 
       return cachedResponse || fetchPromise;
     })

@@ -12705,6 +12705,22 @@ export function App() {
                           transform: `translate(-50%, -50%) rotate(${layer.rotation}deg) scale(${layer.scale})`,
                           color: layer.color,
                           background: layer.background,
+                          fontSize: layer.fontSize,
+                          fontWeight: layer.bold ? 700 : 400,
+                          fontStyle: layer.italic ? "italic" : "normal",
+                          textAlign: layer.alignment,
+                          padding: layer.background !== "transparent" ? "8px 14px" : undefined,
+                          borderRadius: layer.background !== "transparent" ? 8 : undefined,
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {layer.text}
+                      </div>
+                    ))}
+                    {s.stickers?.map((sticker) => (
+                      <div
+                        key={sticker.id}
+                        style={{
                           position: "absolute",
                           left: `${sticker.x}%`,
                           top: `${sticker.y}%`,

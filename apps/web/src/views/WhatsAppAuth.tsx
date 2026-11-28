@@ -308,6 +308,14 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
 
     const submitStartedAt = Date.now();
     setIsSubmitting(true);
+    const waitForSignInTransition = async () => {
+      const remaining = 500 - (Date.now() - submitStartedAt);
+      if (remaining > 0) {
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, remaining);
+        });
+      }
+    };
 
     try {
       if (mode === "login") {
@@ -325,12 +333,7 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
           throw new Error(data?.error?.message || "Invalid email or password.");
         }
 
-        const loadingTimeRemaining = 500 - (Date.now() - submitStartedAt);
-        if (loadingTimeRemaining > 0) {
-          await new Promise<void>((resolve) => {
-            window.setTimeout(resolve, loadingTimeRemaining);
-          });
-        }
+        await waitForSignInTransition();
         soundFx.playCallConnect();
         onSignedIn(data.user, false);
       } else {
@@ -358,6 +361,7 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
         onSignedIn(data.user, true);
       }
     } catch (err) {
+      if (mode === "login") await waitForSignInTransition();
       setErrorMessage(err instanceof Error ? err.message : "Authentication failed.");
     } finally {
       setIsSubmitting(false);
@@ -904,15 +908,7 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
               >
                 {isSubmitting ? (
                   <>
-                    {mode === "login" ? (
-                      <span className="auth-loading-dots" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    ) : (
                       <Loader2 size={16} className="auth-spinner" />
-                    )}
                     <span>{mode === "login" ? "Signing In..." : "Creating Account..."}</span>
                   </>
                 ) : mode === "signup" && isProcessingAvatar ? (
@@ -968,6 +964,24 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
         )}
         </div>
       </div>
+      {isSubmitting && mode === "login" && (
+        <div className="auth-signin-transition" role="status" aria-live="polite">
+          <div className="auth-signin-card">
+            <div className="auth-signin-visual" aria-hidden="true">
+              <span className="auth-signin-orbit auth-signin-orbit-outer" />
+              <span className="auth-signin-orbit auth-signin-orbit-inner" />
+              <div className="auth-signin-logo">
+                <img src="/icon.svg" alt="" />
+              </div>
+            </div>
+            <strong>Signing you in</strong>
+            <p>Getting your conversations ready</p>
+            <div className="auth-signin-progress" aria-hidden="true">
+              <span />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

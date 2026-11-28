@@ -11381,35 +11381,147 @@ body[data-wp="mesh"]::before {
   animation: auth-spin 1s linear infinite;
 }
 
-.auth-loading-dots {
-  display: inline-flex;
+.auth-signin-transition {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(420px 360px at 50% 42%, color-mix(in srgb, var(--acc) 24%, transparent), transparent 72%),
+    rgba(5, 7, 13, 0.88);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  animation: auth-transition-in 240ms ease-out both;
+}
+
+.auth-signin-card {
+  width: min(100%, 340px);
+  padding: 34px 28px 28px;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
+  border: 1px solid rgba(210, 216, 236, 0.17);
+  border-radius: 28px;
+  background: linear-gradient(155deg, rgba(28, 33, 50, 0.96), rgba(13, 16, 25, 0.98));
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.48), inset 0 1px rgba(255, 255, 255, 0.08);
+  text-align: center;
 }
 
-.auth-loading-dots i {
-  width: 5px;
-  height: 5px;
+.auth-signin-visual {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  margin-bottom: 22px;
+  display: grid;
+  place-items: center;
+}
+
+.auth-signin-orbit {
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 50%;
-  background: currentColor;
-  animation: auth-dot-bounce 1s ease-in-out infinite;
+  animation: auth-orbit-spin 3.2s linear infinite;
 }
 
-.auth-loading-dots i:nth-child(2) {
-  animation-delay: 0.15s;
+.auth-signin-orbit::after {
+  position: absolute;
+  top: 9px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 16px color-mix(in srgb, var(--acc) 75%, white);
+  content: "";
 }
 
-.auth-loading-dots i:nth-child(3) {
-  animation-delay: 0.3s;
+.auth-signin-orbit-inner {
+  inset: 13px;
+  border-color: color-mix(in srgb, var(--acc) 50%, transparent);
+  border-style: dashed;
+  animation-duration: 2.4s;
+  animation-direction: reverse;
+}
+
+.auth-signin-orbit-inner::after {
+  top: 6px;
+  width: 6px;
+  height: 6px;
+  background: var(--acc);
+}
+
+.auth-signin-logo {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 21px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--acc) 82%, white), color-mix(in srgb, var(--acc) 76%, #412056));
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--acc) 38%, transparent);
+  animation: auth-logo-pulse 1.8s ease-in-out infinite;
+}
+
+.auth-signin-logo img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+
+.auth-signin-card > strong {
+  color: #f7f8fc;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.auth-signin-card > p {
+  margin-top: 6px;
+  color: #aab2c3;
+  font-size: 14px;
+}
+
+.auth-signin-progress {
+  width: 100%;
+  height: 4px;
+  margin-top: 24px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.auth-signin-progress span {
+  display: block;
+  width: 34%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--acc) 75%, white), #fff);
+  animation: auth-progress-slide 1.25s ease-in-out infinite;
 }
 
 @keyframes auth-spin {
   to { transform: rotate(360deg); }
 }
 
-@keyframes auth-dot-bounce {
-  0%, 60%, 100% { transform: translateY(0); opacity: 0.55; }
-  30% { transform: translateY(-4px); opacity: 1; }
+@keyframes auth-transition-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes auth-orbit-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes auth-logo-pulse {
+  50% { transform: scale(1.08); box-shadow: 0 16px 42px color-mix(in srgb, var(--acc) 52%, transparent); }
+}
+
+@keyframes auth-progress-slide {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(320%); }
 }
 
 @media (max-width: 600px) {
@@ -11459,9 +11571,11 @@ body[data-wp="mesh"]::before {
     animation-duration: 2s;
   }
 
-  .auth-loading-dots i {
+  .auth-signin-transition,
+  .auth-signin-orbit,
+  .auth-signin-logo,
+  .auth-signin-progress span {
     animation: none;
-    opacity: 1;
   }
 
   .auth-submit-btn,

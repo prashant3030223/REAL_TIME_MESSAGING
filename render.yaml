@@ -20,6 +20,10 @@ services:
         value: "true"
       - key: TRUST_PROXY
         value: "true"
+      - key: RAPIDAPI_KEY
+        sync: false
+      - key: RAPIDAPI_SPOTIFY_HOST
+        value: spotify23.p.rapidapi.com
 
 databases:
   - name: connect-sphere-db

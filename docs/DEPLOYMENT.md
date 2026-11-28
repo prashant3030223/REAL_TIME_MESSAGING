@@ -18,6 +18,7 @@ ConnectSphere is configured for zero-downtime production deployment with:
    - Node.js 22.12.0+ (if running on bare metal / VM) or Docker engine.
 2. **Secrets Configuration**:
    - Supply `DATABASE_URL` via environment variables or secret manager (never committed to git).
+   - Set `RAPIDAPI_KEY` on the API service to enable live Spotify catalog search for story music; `RAPIDAPI_SPOTIFY_HOST` defaults to `spotify23.p.rapidapi.com`.
    - Use `.env.production.example` as a template for production variables.
 3. **TURN / STUN Relays**:
    - STUN alone cannot connect peers behind every carrier/mobile NAT or restrictive firewall. A TURN relay is required as a fallback. The recommended managed setup uses `TURNIX_API_TOKEN`; the API requests short-lived ICE credentials server-side for each call.

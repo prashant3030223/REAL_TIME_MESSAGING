@@ -3238,7 +3238,7 @@ export function App() {
           return updated ? { ...c, msgs } : c;
         })
       );
-      if (emoji) {
+      if (emoji && reactorId !== currentUserId) {
         soundFx.playReaction();
         triggerBubbleReaction(messageId, emoji);
       }
@@ -7340,7 +7340,6 @@ export function App() {
                   className={`m ${isMe ? "me" : ""} ${m.status === "read" ? "read" : ""} ${isCallSummary ? "call-summary" : ""} ${activeMessageOptionsId === m.id ? "message-options-open" : ""}`}
                   tabIndex={0}
                   onClick={(e) => {
-                    if (!window.matchMedia("(hover: none)").matches) return;
                     if (
                       !(e.target instanceof Element) ||
                       e.target.closest("button, a, .m-image-wrap, audio, video, input")

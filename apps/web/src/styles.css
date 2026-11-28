@@ -1720,6 +1720,11 @@ button.shared-preview {
   opacity: 1;
 }
 
+.m.message-options-open .chev {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 @media (hover: none) {
   .chev {
     opacity: 0.6;

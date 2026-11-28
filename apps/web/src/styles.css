@@ -9462,6 +9462,7 @@ body[data-wp="mesh"]::before {
   .chat .m {
     max-width: min(84%, 440px);
     padding: 9px 12px 7px;
+    padding-right: 40px;
     border-radius: 19px;
     font-size: 14px;
     line-height: 1.4;
@@ -9518,8 +9519,8 @@ body[data-wp="mesh"]::before {
   .chat .m:not(.call-summary) .chev {
     display: grid;
     top: 50%;
-    right: auto;
-    left: calc(100% + 5px);
+    right: 5px;
+    left: auto;
     width: 26px;
     height: 26px;
     padding: 0;
@@ -9532,7 +9533,7 @@ body[data-wp="mesh"]::before {
   }
 
   .chat .m.me:not(.call-summary) .chev {
-    right: calc(100% + 5px);
+    right: 5px;
     left: auto;
   }
 

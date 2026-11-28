@@ -9524,8 +9524,8 @@ body[data-wp="mesh"]::before {
     height: 26px;
     padding: 0;
     transform: translateY(-50%);
-    opacity: 0;
-    pointer-events: none;
+    opacity: 0.72;
+    pointer-events: auto;
     z-index: 2;
     background: rgba(5, 8, 14, 0.88);
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);

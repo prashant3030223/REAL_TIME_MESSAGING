@@ -1052,7 +1052,18 @@ export function App() {
   const docInputRef = useRef<HTMLInputElement | null>(null);
 
   // Lightbox Image Preview
-  const [lightboxImg, setLightboxImg] = useState<string | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<{ url: string; name?: string } | string | null>(null);
+
+  useEffect(() => {
+    if (!lightboxImg) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setLightboxImg(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [lightboxImg]);
 
   // Voice Note Recording
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
@@ -7402,7 +7413,7 @@ export function App() {
                         src={m.image}
                         alt={m.imageName || "Attachment"}
                         className="m-img"
-                        onClick={() => setLightboxImg(m.image || null)}
+                        onClick={() => setLightboxImg({ url: m.image!, name: m.imageName || "photo-attachment" })}
                       />
                       {(m.image.startsWith("data:image/") || m.image.startsWith("/api/conversations/")) && (
                         <a
@@ -8234,7 +8245,7 @@ export function App() {
                     type="button"
                     className="shared-preview"
                     key={message.id}
-                    onClick={() => setLightboxImg(message.image || null)}
+                    onClick={() => setLightboxImg({ url: message.image!, name: message.imageName || "shared-photo" })}
                     aria-label={`View ${label}`}
                   >
                     <img src={message.image} alt={label} />
@@ -12256,20 +12267,64 @@ export function App() {
         </div>
       )}
 
-      {/* ===== Lightbox Image Modal ===== */}
-      {lightboxImg && (
-        <div
-          className="sv"
-          style={{ cursor: "pointer" }}
-          onClick={() => setLightboxImg(null)}
-        >
-          <img
-            src={lightboxImg}
-            alt="Enlarged preview"
-            style={{ maxWidth: "90%", maxHeight: "85%", borderRadius: 20, boxShadow: "0 10px 40px rgba(0,0,0,0.5)" }}
-          />
-        </div>
-      )}
+      {/* ===== High-Definition Lightbox Image Modal ===== */}
+      {lightboxImg && (() => {
+        const imgUrl = typeof lightboxImg === "string" ? lightboxImg : lightboxImg.url;
+        const imgName = (typeof lightboxImg === "object" && lightboxImg?.name) || "photo-attachment";
+        return (
+          <div
+            className="media-lightbox-overlay"
+            onClick={() => setLightboxImg(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Image Preview"
+          >
+            {/* Header Controls */}
+            <div className="media-lightbox-header" onClick={(e) => e.stopPropagation()}>
+              <div className="media-lightbox-title">
+                <span className="media-lightbox-icon">🖼️</span>
+                <span className="media-lightbox-filename">{imgName}</span>
+              </div>
+              <div className="media-lightbox-actions">
+                <a
+                  href={imgUrl}
+                  download={imgName}
+                  className="media-lightbox-btn"
+                  title="Download full image"
+                  aria-label="Download full image"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                </a>
+                <button
+                  type="button"
+                  className="media-lightbox-btn media-lightbox-close"
+                  onClick={() => setLightboxImg(null)}
+                  title="Close (Esc)"
+                  aria-label="Close"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" width="20" height="20">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {/* Image Content */}
+            <div className="media-lightbox-body" onClick={(e) => e.stopPropagation()}>
+              <img
+                src={imgUrl}
+                alt={imgName}
+                className="media-lightbox-img"
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ===== QR Code Modal Sheet ===== */}
       <QrModal

@@ -1683,6 +1683,7 @@ export function App() {
   const [requests, setRequests] = useState<[string, string][]>([]);
   const [sentRequests, setSentRequests] = useState<string[]>([]);
   const [connectionsList, setConnectionsList] = useState<[string, number, string][]>([]);
+  const [connectionListStatus, setConnectionListStatus] = useState<"loading" | "ready" | "error">("loading");
   const [blockedUsers, setBlockedUsers] = useState<PlatformUser[]>([]);
   const incomingRequestIdsRef = useRef(new Map<string, string>());
   const sentRequestIdsRef = useRef(new Map<string, string>());
@@ -2197,10 +2198,12 @@ export function App() {
 
   useEffect(() => {
     if (!isLoggedIn) {
+      setConnectionListStatus("loading");
       blockedPeerIdsRef.current.clear();
       setBlockedUsers([]);
       return;
     }
+    setConnectionListStatus("loading");
     let cancelled = false;
     void fetch("/api/connections")
       .then(async (response) => {
@@ -2276,9 +2279,11 @@ export function App() {
             connection.isOnline ? 1 : 0,
             connection.isOnline ? "Online" : "Connected",
           ]));
+        setConnectionListStatus("ready");
       })
       .catch((error: unknown) => {
         if (!cancelled) {
+          setConnectionListStatus("error");
           console.error("Could not load the current user's connections:", error);
           showToast(error instanceof Error ? error.message : "Could not load connections.");
         }
@@ -4394,6 +4399,12 @@ export function App() {
       showToast("Unblock this contact before scheduling a message.");
       return;
     }
+    if (chat.type === "dm" && chat.id !== 0 && connectionListStatus !== "ready") {
+      showToast(connectionListStatus === "loading"
+        ? "Checking your connection. Try again in a moment."
+        : "Could not verify this connection. Refresh and try again.");
+      return;
+    }
     if (chat.type === "dm" && chat.id !== 0 && !isConnectedWith(chat.nick || chat.n)) {
       showToast(`Cannot schedule messages without connecting with ${chat.n} first.`);
       return;
@@ -4585,6 +4596,16 @@ export function App() {
       return;
     }
 
+    if (
+      currentChat.type === "dm" &&
+      currentChat.id !== 0 &&
+      connectionListStatus !== "ready"
+    ) {
+      showToast(connectionListStatus === "loading"
+        ? "Checking your connection. Try again in a moment."
+        : "Could not verify this connection. Refresh and try again.");
+      return;
+    }
     if (
       currentChat.type === "dm" &&
       currentChat.id !== 0 &&
@@ -5666,6 +5687,12 @@ export function App() {
       name.toLowerCase().includes("group") ||
       name.toLowerCase().includes("workspace");
     const targetUserId = matchedChat?.peerUserId || matchedUser?.id;
+    if (!isGroupCall && connectionListStatus !== "ready") {
+      showToast(connectionListStatus === "loading"
+        ? "Checking your connection. Try again in a moment."
+        : "Could not verify this connection. Refresh and try again.");
+      return;
+    }
     if (!isGroupCall && !isConnectedWith(name)) {
       showToast(`You must be connected with ${name} to call. Connect first!`);
       soundFx.playCallEnd();
@@ -7257,7 +7284,10 @@ export function App() {
                 ? "Blocked"
                 : isTyping
                 ? "typing…"
-                : currentChat.type === "dm" && currentChat.id !== 0 && !isConnectedWith(currentChat.nick || currentChat.n)
+                : currentChat.type === "dm" &&
+                  currentChat.id !== 0 &&
+                  connectionListStatus === "ready" &&
+                  !isConnectedWith(currentChat.nick || currentChat.n)
                 ? "🔒 Not connected"
                 : currentChat.type === "group"
                 ? formatGroupOnlineCount(currentGroupOnlineCount)
@@ -7667,9 +7697,27 @@ export function App() {
           ))}
 
         {/* Message Composer */}
-        {currentChat.type === "dm" &&
-        currentChat.id !== 0 &&
-        !isConnectedWith(currentChat.nick || currentChat.n) ? (
+        {isLoggedIn &&
+          currentChat.type === "dm" &&
+          currentChat.id !== 0 &&
+          connectionListStatus === "loading" ? (
+          <div className="comp glass" role="status" aria-live="polite">
+            <span style={{ padding: "12px 16px", color: "var(--mut)" }}>Checking connection…</span>
+          </div>
+        ) : isLoggedIn &&
+          currentChat.type === "dm" &&
+          currentChat.id !== 0 &&
+          connectionListStatus === "error" ? (
+          <div className="comp glass" role="alert">
+            <span style={{ padding: "12px 16px", color: "var(--mut)" }}>
+              Could not verify this connection. Refresh and try again.
+            </span>
+          </div>
+        ) : isLoggedIn &&
+          currentChat.type === "dm" &&
+          currentChat.id !== 0 &&
+          connectionListStatus === "ready" &&
+          !isConnectedWith(currentChat.nick || currentChat.n) ? (
           <div
             className="comp glass"
             style={{

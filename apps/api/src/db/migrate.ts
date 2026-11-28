@@ -24,49 +24,84 @@ const retiredMigrations = new Set(["0003_phone_auth.sql"]);
 const advisoryLockKey = 7_318_402_115;
 
 export async function applyDatabaseMigrations(database: Pool) {
-  const client = await database.connect();
-  try {
-    console.info("Waiting for database migration lock.");
-    await client.query("SELECT pg_advisory_lock($1)", [advisoryLockKey]);
-    console.info("Database migration lock acquired.");
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        name text PRIMARY KEY,
-        checksum text NOT NULL,
-        applied_at timestamptz NOT NULL DEFAULT now()
-      )
-    `);
-
-    const files = (await readdir(migrationsDirectory))
-      .filter((name) => migrationNamePattern.test(name) && !retiredMigrations.has(name))
-      .sort();
-    for (const name of files) {
+  const files = (await readdir(migrationsDirectory))
+    .filter((name) => migrationNamePattern.test(name) && !retiredMigrations.has(name))
+    .sort();
+  const migrations = await Promise.all(
+    files.map(async (name) => {
       const sql = await readFile(join(migrationsDirectory, name), "utf8");
-      const checksum = createHash("sha256").update(sql).digest("hex");
-      const existing = await client.query<{ checksum: string }>(
-        "SELECT checksum FROM schema_migrations WHERE name = $1",
-        [name],
+      return {
+        name,
+        sql,
+        checksum: createHash("sha256").update(sql).digest("hex"),
+      };
+    }),
+  );
+  const client = await database.connect();
+  let lockAcquired = false;
+  try {
+    const tableResult = await client.query<{ table_exists: boolean }>(
+      "SELECT to_regclass('schema_migrations') IS NOT NULL AS table_exists",
+    );
+    const migrationTableExists = Boolean(tableResult.rows[0]?.table_exists);
+    let appliedMigrations = new Map<string, string>();
+    if (migrationTableExists) {
+      const result = await client.query<{ name: string; checksum: string }>(
+        "SELECT name, checksum FROM schema_migrations",
       );
-      if (existing.rowCount) {
-        if (existing.rows[0]?.checksum !== checksum) {
+      appliedMigrations = new Map(result.rows.map((row) => [row.name, row.checksum]));
+    }
+
+    const migrationsAreCurrent =
+      migrationTableExists && migrations.every(({ name }) => appliedMigrations.has(name));
+    if (migrationsAreCurrent) {
+      for (const { name, checksum } of migrations) {
+        if (appliedMigrations.get(name) !== checksum) {
           console.warn(`Applied migration ${name} has a different checksum; leaving it untouched.`);
         }
-        continue;
       }
+      console.info("Database migrations are up to date; skipping migration lock.");
+    } else {
+      console.info("Waiting for database migration lock.");
+      await client.query("SELECT pg_advisory_lock($1)", [advisoryLockKey]);
+      lockAcquired = true;
+      console.info("Database migration lock acquired.");
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          name text PRIMARY KEY,
+          checksum text NOT NULL,
+          applied_at timestamptz NOT NULL DEFAULT now()
+        )
+      `);
 
-      console.info(`Applying database migration ${name}.`);
-      await client.query("BEGIN");
-      try {
-        await client.query(sql);
-        await client.query(
-          "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)",
-          [name, checksum],
-        );
-        await client.query("COMMIT");
-        console.info(`Applied ${name}`);
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
+      const result = await client.query<{ name: string; checksum: string }>(
+        "SELECT name, checksum FROM schema_migrations",
+      );
+      appliedMigrations = new Map(result.rows.map((row) => [row.name, row.checksum]));
+      for (const { name, sql, checksum } of migrations) {
+        const existingChecksum = appliedMigrations.get(name);
+        if (existingChecksum !== undefined) {
+          if (existingChecksum !== checksum) {
+            console.warn(`Applied migration ${name} has a different checksum; leaving it untouched.`);
+          }
+          continue;
+        }
+
+        console.info(`Applying database migration ${name}.`);
+        await client.query("BEGIN");
+        try {
+          await client.query(sql);
+          await client.query(
+            "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)",
+            [name, checksum],
+          );
+          await client.query("COMMIT");
+          appliedMigrations.set(name, checksum);
+          console.info(`Applied ${name}`);
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        }
       }
     }
     console.info("Database migrations are up to date.");
@@ -85,7 +120,9 @@ export async function applyDatabaseMigrations(database: Pool) {
     } catch {}
   } finally {
     try {
-      await client.query("SELECT pg_advisory_unlock($1)", [advisoryLockKey]);
+      if (lockAcquired) {
+        await client.query("SELECT pg_advisory_unlock($1)", [advisoryLockKey]);
+      }
     } finally {
       client.release();
     }

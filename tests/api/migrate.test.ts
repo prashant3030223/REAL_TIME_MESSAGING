@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
@@ -34,6 +35,15 @@ test("API startup migrations add per-member conversation lock settings", async (
   let released = false;
   const client = {
     query: async (query: string, values: unknown[] = []) => {
+      if (query.includes("to_regclass")) {
+        return { rows: [{ table_exists: true }], rowCount: 1 };
+      }
+      if (query.includes("SELECT name, checksum FROM schema_migrations")) {
+        return {
+          rows: [...appliedMigrations].map(([name, checksum]) => ({ name, checksum })),
+          rowCount: appliedMigrations.size,
+        };
+      }
       if (query.includes("SELECT checksum FROM schema_migrations")) {
         const name = values[0] as string;
         const checksum = appliedMigrations.get(name);
@@ -68,4 +78,44 @@ test("API startup migrations add per-member conversation lock settings", async (
     query.includes("ADD COLUMN IF NOT EXISTS is_locked boolean NOT NULL DEFAULT false"),
   );
   assert.equal(lockMigrations.length, 1);
+});
+
+test("startup skips the advisory lock when all migrations are already applied", async () => {
+  const migrationDirectory = resolve("apps/api/src/db/migrations");
+  const filenames = (await readdir(migrationDirectory))
+    .filter((filename) => /^\d{4}_[a-z0-9_]+\.sql$/.test(filename) && filename !== "0003_phone_auth.sql")
+    .sort();
+  const appliedRows = await Promise.all(
+    filenames.map(async (name) => ({
+      name,
+      checksum: createHash("sha256")
+        .update(await readFile(resolve(migrationDirectory, name), "utf8"))
+        .digest("hex"),
+    })),
+  );
+  const queries: string[] = [];
+  let released = false;
+  const client = {
+    query: async (query: string) => {
+      queries.push(query);
+      if (query.includes("to_regclass")) {
+        return { rows: [{ table_exists: true }], rowCount: 1 };
+      }
+      if (query.includes("SELECT name, checksum FROM schema_migrations")) {
+        return { rows: appliedRows, rowCount: appliedRows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release: () => {
+      released = true;
+    },
+  };
+  const database = {
+    connect: async () => client,
+  } as unknown as Pool;
+
+  await applyDatabaseMigrations(database);
+
+  assert.equal(released, true);
+  assert.equal(queries.some((query) => query.includes("pg_advisory_lock")), false);
 });

@@ -94,6 +94,55 @@ function formatSongDuration(seconds: number): string {
   return `${m}:${s < 10 ? "0" : ""}${s}`;
 }
 
+type StoryMusicTrack = {
+  id: string;
+  title: string;
+  artist: string;
+  coverArt: string | null;
+  durationSeconds: number;
+  previewUrl: string | null;
+  spotifyUrl: string | null;
+};
+
+async function searchAppleMusic(query: string, signal: AbortSignal): Promise<StoryMusicTrack[]> {
+  const url = new URL("https://itunes.apple.com/search");
+  url.search = new URLSearchParams({
+    term: query,
+    country: "IN",
+    media: "music",
+    entity: "song",
+    limit: "30",
+  }).toString();
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error("Apple Music search failed.");
+
+  const data = await response.json() as {
+    results?: Array<{
+      trackId?: number;
+      trackName?: string;
+      artistName?: string;
+      artworkUrl100?: string;
+      previewUrl?: string;
+      trackViewUrl?: string;
+    }>;
+  };
+  return (data.results ?? [])
+    .filter((track): track is typeof track & { trackName: string; previewUrl: string } =>
+      typeof track.trackName === "string" && typeof track.previewUrl === "string"
+    )
+    .map((track) => ({
+      id: `it-${track.trackId ?? `${track.artistName ?? "artist"}-${track.trackName}`}`,
+      title: track.trackName,
+      artist: track.artistName || "Unknown Artist",
+      coverArt: track.artworkUrl100
+        ? track.artworkUrl100.replace("100x100bb.jpg", "600x600bb.jpg")
+        : null,
+      durationSeconds: 30,
+      previewUrl: track.previewUrl,
+      spotifyUrl: track.trackViewUrl || null,
+    }));
+}
+
 const DEFAULT_INITIAL_SONGS = [
   {
     id: "sp-1",
@@ -359,17 +408,8 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
   const [musicPickerOpen, setMusicPickerOpen] = useState(false);
   const [musicSearch, setMusicSearch] = useState("");
   const [musicLoading, setMusicLoading] = useState(false);
-  const [musicTracks, setMusicTracks] = useState<
-    Array<{
-      id: string;
-      title: string;
-      artist: string;
-      coverArt: string | null;
-      durationSeconds: number;
-      previewUrl: string | null;
-      spotifyUrl: string | null;
-    }>
-  >(() => DEFAULT_INITIAL_SONGS);
+  const [musicSearchError, setMusicSearchError] = useState(false);
+  const [musicTracks, setMusicTracks] = useState<StoryMusicTrack[]>(() => DEFAULT_INITIAL_SONGS);
   const [playingPreviewId, setPlayingPreviewId] = useState<string | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
   const [slideMusicPlaying, setSlideMusicPlaying] = useState(false);
@@ -378,15 +418,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
 
   // 5-Second Trimmer & Category Tabs State
   const [musicTab, setMusicTab] = useState<"foryou" | "trending" | "saved" | "chill">("foryou");
-  const [musicTrimmerTrack, setMusicTrimmerTrack] = useState<{
-    id: string;
-    title: string;
-    artist: string;
-    coverArt: string | null;
-    durationSeconds: number;
-    previewUrl: string | null;
-    spotifyUrl: string | null;
-  } | null>(null);
+  const [musicTrimmerTrack, setMusicTrimmerTrack] = useState<StoryMusicTrack | null>(null);
   const [trimmerStartSeconds, setTrimmerStartSeconds] = useState(15);
   const [trimmerPlaying, setTrimmerPlaying] = useState(false);
   const [stickerStyle, setStickerStyle] = useState<"cover" | "compact" | "minimal">("cover");
@@ -492,6 +524,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
 
   // Music Search & Category Tabs
   useEffect(() => {
+    const searchTerm = musicSearch.trim();
     if (!musicPickerOpen) {
       if (audioPreviewRef.current) {
         audioPreviewRef.current.pause();
@@ -505,33 +538,41 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
     }
     const controller = new AbortController();
     setMusicLoading(true);
-    const delay = musicSearch.trim() ? 300 : 0;
+    setMusicSearchError(false);
+    if (searchTerm) setMusicTracks([]);
+    const delay = searchTerm ? 300 : 0;
     const timer = setTimeout(() => {
-      fetch(
-        `/api/stories/music/search?q=${encodeURIComponent(musicSearch.trim())}&category=${musicTab}`,
-        {
-          signal: controller.signal,
-        },
-      )
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Failed"))))
-        .then((data: { tracks: any[] }) => {
-          if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-            setMusicTracks(data.tracks);
-          } else if (!musicSearch.trim()) {
-            setMusicTracks(DEFAULT_INITIAL_SONGS);
-          } else {
-            setMusicTracks([]);
+      void (async () => {
+        try {
+          let tracks: StoryMusicTrack[] = [];
+          try {
+            const response = await fetch(
+              `/api/stories/music/search?q=${encodeURIComponent(searchTerm)}&category=${musicTab}`,
+              { signal: controller.signal },
+            );
+            if (response.ok) {
+              const data = await response.json() as { tracks?: StoryMusicTrack[] };
+              tracks = Array.isArray(data.tracks) ? data.tracks : [];
+            }
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
           }
-        })
-        .catch((err) => {
-          if (err.name !== "AbortError") {
-            if (!musicSearch.trim()) setMusicTracks(DEFAULT_INITIAL_SONGS);
-            else setMusicTracks([]);
+
+          if (tracks.length === 0 && searchTerm) {
+            tracks = await searchAppleMusic(searchTerm, controller.signal);
           }
-        })
-        .finally(() => {
-          setMusicLoading(false);
-        });
+          if (controller.signal.aborted) return;
+          setMusicTracks(tracks.length > 0 || searchTerm ? tracks : DEFAULT_INITIAL_SONGS);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          console.error("Could not search the music catalog:", error);
+          setMusicSearchError(Boolean(searchTerm));
+          if (!searchTerm) setMusicTracks(DEFAULT_INITIAL_SONGS);
+          else setMusicTracks([]);
+        } finally {
+          if (!controller.signal.aborted) setMusicLoading(false);
+        }
+      })();
     }, delay);
     return () => {
       clearTimeout(timer);
@@ -2262,7 +2303,11 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
                   ) : musicTracks.length === 0 ? (
                     <div className="story-music-empty">
                       <MusicIcon size={32} className="story-music-empty-icon" />
-                      <span>No songs found. Try another search.</span>
+                      <span>
+                        {musicSearchError
+                          ? "Music search is temporarily unavailable. Try again."
+                          : "No songs found. Try another search."}
+                      </span>
                     </div>
                   ) : (
                     musicTracks.map((track) => {

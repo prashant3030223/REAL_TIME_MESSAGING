@@ -1416,61 +1416,65 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
           <div className="story-draw-top-bar" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="story-draw-ctrl-btn"
-              onClick={handleUndoDraw}
-              title="Undo stroke"
-            >
-              <Undo2 size={16} />
-            </button>
-
-            <button
-              type="button"
-              className="story-draw-ctrl-btn"
-              onClick={handleClearDraw}
-              title="Clear drawing"
-            >
-              <Trash2 size={16} />
-            </button>
-
-            {/* Colors */}
-            <div className="story-draw-colors">
-              {DRAW_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={`story-draw-color-dot ${brushColor === c ? "active" : ""}`}
-                  style={{ background: c }}
-                  onClick={() => setBrushColor(c)}
-                  title={`Color ${c}`}
-                />
-              ))}
-            </div>
-
-            {/* Brush Sizes */}
-            <div className="story-draw-sizes">
-              {DRAW_SIZES.map((s) => (
-                <button
-                  key={s.size}
-                  type="button"
-                  className={`story-draw-size-btn ${brushSize === s.size ? "active" : ""}`}
-                  onClick={() => setBrushSize(s.size)}
-                  title={`Brush ${s.label}`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Done button */}
-            <button
-              type="button"
-              className="story-draw-done-btn"
+              className="story-draw-done-btn story-draw-exit-btn"
               onClick={handleDoneDraw}
-              title="Done drawing"
+              title="Finish drawing"
+              aria-label="Finish drawing"
             >
               <Check size={16} />
               <span>Done</span>
             </button>
+
+            <div className="story-draw-controls-scroll">
+              <button
+                type="button"
+                className="story-draw-ctrl-btn"
+                onClick={handleUndoDraw}
+                title="Undo stroke"
+                aria-label="Undo stroke"
+              >
+                <Undo2 size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="story-draw-ctrl-btn"
+                onClick={handleClearDraw}
+                title="Clear drawing"
+                aria-label="Clear drawing"
+              >
+                <Trash2 size={16} />
+              </button>
+
+              <div className="story-draw-colors">
+                {DRAW_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`story-draw-color-dot ${brushColor === c ? "active" : ""}`}
+                    style={{ background: c }}
+                    onClick={() => setBrushColor(c)}
+                    title={`Color ${c}`}
+                    aria-label={`Brush color ${c}`}
+                  />
+                ))}
+              </div>
+
+              <div className="story-draw-sizes">
+                {DRAW_SIZES.map((s) => (
+                  <button
+                    key={s.size}
+                    type="button"
+                    className={`story-draw-size-btn ${brushSize === s.size ? "active" : ""}`}
+                    onClick={() => setBrushSize(s.size)}
+                    title={`Brush ${s.label}`}
+                    aria-label={`Brush size ${s.label}`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 

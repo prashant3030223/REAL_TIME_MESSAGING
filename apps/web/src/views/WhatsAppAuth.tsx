@@ -904,7 +904,15 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
               >
                 {isSubmitting ? (
                   <>
-                    <Loader2 size={16} className="auth-spinner" />
+                    {mode === "login" ? (
+                      <span className="auth-loading-dots" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      <Loader2 size={16} className="auth-spinner" />
+                    )}
                     <span>{mode === "login" ? "Signing In..." : "Creating Account..."}</span>
                   </>
                 ) : mode === "signup" && isProcessingAvatar ? (

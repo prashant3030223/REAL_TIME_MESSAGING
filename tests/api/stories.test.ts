@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Pool } from "pg";
 import pino from "pino";
@@ -142,6 +142,65 @@ test("authenticated stories persist and are returned after a fresh load", async 
     assert.equal(result.stories[0]?.story.stickers?.[0]?.text, "Toronto");
     assert.equal(result.stories[0]?.story.music?.startSeconds, 12);
   } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+});
+
+test("music search uses the Indian Apple storefront for regional artists", async () => {
+  const app = createApp({ logger: pino({ enabled: false }) });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const originalFetch = globalThis.fetch;
+  const originalRapidApiKey = process.env.RAPIDAPI_KEY;
+  const originalSpotifyRapidApiKey = process.env.SPOTIFY_RAPIDAPI_KEY;
+  delete process.env.RAPIDAPI_KEY;
+  delete process.env.SPOTIFY_RAPIDAPI_KEY;
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    assert.equal(url.hostname, "itunes.apple.com");
+    assert.equal(url.searchParams.get("term"), "elvish yadav");
+    assert.equal(url.searchParams.get("country"), "IN");
+    return new Response(JSON.stringify({
+      results: [{
+        trackId: 123,
+        trackName: "Bawli",
+        artistName: "DG IMMORTALS & Elvish Yadav",
+        artworkUrl100: "https://music.example.test/100x100bb.jpg",
+        previewUrl: "https://music.example.test/preview.m4a",
+      }],
+    }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  try {
+    const result = await new Promise<{ statusCode?: number; body: string }>((resolve, reject) => {
+      const request = httpRequest(
+        `http://127.0.0.1:${address.port}/api/stories/music/search?q=elvish%20yadav&category=foryou`,
+        (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => { body += chunk; });
+          response.on("end", () => resolve({ statusCode: response.statusCode, body }));
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+
+    assert.equal(result.statusCode, 200);
+    const payload = JSON.parse(result.body) as { tracks: Array<{ title: string }> };
+    assert.equal(payload.tracks[0]?.title, "Bawli");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalRapidApiKey === undefined) delete process.env.RAPIDAPI_KEY;
+    else process.env.RAPIDAPI_KEY = originalRapidApiKey;
+    if (originalSpotifyRapidApiKey === undefined) delete process.env.SPOTIFY_RAPIDAPI_KEY;
+    else process.env.SPOTIFY_RAPIDAPI_KEY = originalSpotifyRapidApiKey;
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });

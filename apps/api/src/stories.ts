@@ -472,7 +472,7 @@ export function createStoriesRouter(database: Pool | undefined, logger: AppLogge
       }> = [];
 
       try {
-        const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(targetQuery)}&media=music&entity=song&limit=30`;
+        const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(targetQuery)}&country=IN&media=music&entity=song&limit=30`;
         const itunesRes = await fetch(itunesUrl, {
           headers: {
             "User-Agent":

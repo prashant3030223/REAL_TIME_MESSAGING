@@ -2597,6 +2597,7 @@ export function App() {
     messageCount: number;
     lastMessageId?: string;
     isVisible: boolean;
+    isTyping: boolean;
   } | null>(null);
 
   // Save to LocalStorage whenever state changes
@@ -4043,10 +4044,12 @@ export function App() {
     const lastMessageId = currentChat.msgs.at(-1)?.id;
     const isVisible = activeTab === "chats" && isChatPaneVisible;
     const becameVisible = isVisible && !previousTarget?.isVisible;
+    const typingStarted = isTyping && !previousTarget?.isTyping;
     const shouldScroll =
       !previousTarget ||
       previousTarget.chatId !== currentChat.id ||
       becameVisible ||
+      typingStarted ||
       (
         currentChat.msgs.length > previousTarget.messageCount &&
         lastMessageId !== previousTarget.lastMessageId
@@ -4056,12 +4059,22 @@ export function App() {
       messageCount: currentChat.msgs.length,
       lastMessageId,
       isVisible,
+      isTyping,
     };
 
-    if (shouldScroll && isVisible && messagesScrollRef.current) {
-      messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
+    if (shouldScroll && isVisible) {
+      let scrollFrame = 0;
+      const layoutFrame = requestAnimationFrame(() => {
+        scrollFrame = requestAnimationFrame(() => {
+          messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+        });
+      });
+      return () => {
+        cancelAnimationFrame(layoutFrame);
+        cancelAnimationFrame(scrollFrame);
+      };
     }
-  }, [activeTab, isChatPaneVisible, currentChat.id, currentChat.msgs]);
+  }, [activeTab, isChatPaneVisible, currentChat.id, currentChat.msgs, isTyping]);
 
   // Close context menu / dropdowns on outside click
   useEffect(() => {

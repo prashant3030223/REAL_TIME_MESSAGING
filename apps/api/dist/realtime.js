@@ -404,7 +404,7 @@ export function createRealtimeGateway(server, logger, database, providedAttachme
             }, "Could not update user last-seen time");
         });
     }
-    async function broadcastToConversation(message, conversationId, senderId, senderClientId, requireConnectedDirect = true) {
+    async function broadcastToConversation(message, conversationId, senderId, senderClientId, requireConnectedDirect = true, selfEchoUserId) {
         if (!database) {
             broadcast(message, senderClientId);
             return {
@@ -438,7 +438,13 @@ export function createRealtimeGateway(server, logger, database, providedAttachme
                 client.ws.readyState === WebSocket.OPEN) {
                 recipientDeliveredCount++;
                 deliveredUserIds.add(client.userId);
-                client.ws.send(raw);
+                const outgoingMessage = client.userId === selfEchoUserId
+                    ? {
+                        ...message,
+                        payload: { ...message.payload, isSelfEcho: true },
+                    }
+                    : message;
+                client.ws.send(outgoingMessage === message ? raw : JSON.stringify(outgoingMessage));
             }
         }
         return { isMember: true, recipientDeliveredCount, deliveredUserIds: [...deliveredUserIds], hasBotMember: false };
@@ -521,7 +527,7 @@ export function createRealtimeGateway(server, logger, database, providedAttachme
                     emoji: payload.emoji,
                     isReacting: payload.isReacting,
                 },
-            }, payload.conversationId, payload.userId, "", false);
+            }, payload.conversationId, payload.userId, "", false, payload.userId);
         }
         catch (error) {
             logger.error({

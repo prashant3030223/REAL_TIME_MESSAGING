@@ -3245,7 +3245,7 @@ export function App() {
           return updated ? { ...c, msgs } : c;
         })
       );
-      if (emoji && isRemoteReaction(reactorId, currentUserId)) {
+      if (emoji && isRemoteReaction(reactorId, currentUserId, payload.isSelfEcho === true)) {
         soundFx.playReaction();
         triggerBubbleReaction(messageId, emoji);
       }

@@ -1,7 +1,15 @@
 import type { Message } from "./types.js";
 
-export function isRemoteReaction(reactorId: string, currentUserId: string | null): boolean {
-  return currentUserId !== null && reactorId.toLowerCase() !== currentUserId.toLowerCase();
+export function isRemoteReaction(
+  reactorId: string,
+  currentUserId: string | null,
+  isSelfEcho = false,
+): boolean {
+  return (
+    !isSelfEcho &&
+    currentUserId !== null &&
+    reactorId.toLowerCase() !== currentUserId.toLowerCase()
+  );
 }
 
 export function updateMessageReaction(

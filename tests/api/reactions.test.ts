@@ -6,6 +6,7 @@ test("reaction feedback ignores self echoes while identity is loading or casing 
   assert.equal(isRemoteReaction("user-1", null), false);
   assert.equal(isRemoteReaction("ABC-123", "abc-123"), false);
   assert.equal(isRemoteReaction("user-2", "user-1"), true);
+  assert.equal(isRemoteReaction("different-server-id", "user-1", true), false);
 });
 
 test("adding a reaction does not remove a user's other emoji reactions", () => {

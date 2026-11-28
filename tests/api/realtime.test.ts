@@ -901,6 +901,9 @@ test("persisted direct-chat reactions reach other conversation members", async (
     const reactionPromise = recipient.waitFor((message) =>
       message.type === "chat:reaction" && message.payload.messageId === messageId
     );
+    const selfEchoPromise = sender.waitFor((message) =>
+      message.type === "chat:reaction" && message.payload.messageId === messageId
+    );
     const response = await fetch(new URL(wsUrl).origin.replace(/^ws:/, "http:") +
       `/api/conversations/${conversationId}/messages/${messageId}/reactions`, {
       method: "POST",
@@ -911,9 +914,12 @@ test("persisted direct-chat reactions reach other conversation members", async (
       body: JSON.stringify({ emoji: "❤️", isReacting: true }),
     });
     assert.equal(response.status, 200);
-    const reaction = await reactionPromise;
+    const [reaction, selfEcho] = await Promise.all([reactionPromise, selfEchoPromise]);
     assert.equal(reaction.payload.userId, senderId);
     assert.equal(reaction.payload.emoji, "❤️");
+    assert.equal(reaction.payload.isSelfEcho, undefined);
+    assert.equal(selfEcho.payload.userId, senderId);
+    assert.equal(selfEcho.payload.isSelfEcho, true);
 
     sender.ws.close();
     recipient.ws.close();

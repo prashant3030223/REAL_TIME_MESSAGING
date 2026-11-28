@@ -559,6 +559,7 @@ export function createRealtimeGateway(
     senderId: string,
     senderClientId: string,
     requireConnectedDirect = true,
+    selfEchoUserId?: string,
   ): Promise<{
     isMember: boolean;
     recipientDeliveredCount: number;
@@ -605,7 +606,13 @@ export function createRealtimeGateway(
       ) {
         recipientDeliveredCount++;
         deliveredUserIds.add(client.userId);
-        client.ws.send(raw);
+        const outgoingMessage = client.userId === selfEchoUserId
+          ? {
+              ...message,
+              payload: { ...message.payload, isSelfEcho: true },
+            }
+          : message;
+        client.ws.send(outgoingMessage === message ? raw : JSON.stringify(outgoingMessage));
       }
     }
     return { isMember: true, recipientDeliveredCount, deliveredUserIds: [...deliveredUserIds], hasBotMember: false };
@@ -743,6 +750,7 @@ export function createRealtimeGateway(
         payload.userId,
         "",
         false,
+        payload.userId,
       );
     } catch (error) {
       logger.error({

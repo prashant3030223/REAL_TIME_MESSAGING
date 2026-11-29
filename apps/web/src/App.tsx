@@ -1235,6 +1235,7 @@ export function App() {
   const [newStoryModalOpen, setNewStoryModalOpen] = useState(false);
   const [storyMuted, setStoryMuted] = useState(false);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const storyVideoAdvanceRef = useRef<string | null>(null);
   const storyAudioRef = useRef<HTMLAudioElement | null>(null);
   const storyAudioSlideIdRef = useRef<string | null>(null);
   const [storyActivityModalOpen, setStoryActivityModalOpen] = useState(false);
@@ -4145,15 +4146,14 @@ export function App() {
     }
   }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, stories]);
 
-  // Photo stories show for 5 seconds; video stories play for their duration, capped at 60 seconds.
+  // Photo stories show for 5 seconds; video stories advance with playback.
   useEffect(() => {
     if (!activeStoryViewer || activeStoryViewer.paused) return;
 
     const activeSlide = stories[activeStoryViewer.userIndex]?.sl[activeStoryViewer.slideIndex];
-    const videoDuration = activeSlide?.video
-      ? Math.min(Math.max(activeSlide.videoDurationSeconds ?? 5, 1), 60)
-      : 5;
-    const durationMs = videoDuration * 1000;
+    if (activeSlide?.video) return;
+
+    const durationMs = 5_000;
     const initialProgress = activeStoryViewer.progress;
     const startTime = Date.now() - (initialProgress / 100) * durationMs;
 
@@ -4254,6 +4254,18 @@ export function App() {
       return { ...prev, progress: 0 };
     });
   }, [stories]);
+
+  const advanceStoryVideo = () => {
+    if (!activeStoryViewer) return;
+    const slideKey = `${activeStoryViewer.userIndex}:${activeStoryViewer.slideIndex}`;
+    if (storyVideoAdvanceRef.current === slideKey) return;
+    storyVideoAdvanceRef.current = slideKey;
+    handleStoryNext();
+  };
+
+  useEffect(() => {
+    storyVideoAdvanceRef.current = null;
+  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex]);
 
   const activeStoryUserIndex = activeStoryViewer?.userIndex;
   const activeStoryUser = activeStoryViewer
@@ -12850,6 +12862,32 @@ export function App() {
                         autoPlay
                         playsInline
                         muted={storyMuted}
+                        onTimeUpdate={(event) => {
+                          const video = event.currentTarget;
+                          const fallbackDuration = typeof s.videoDurationSeconds === "number" &&
+                            Number.isFinite(s.videoDurationSeconds) &&
+                            s.videoDurationSeconds > 0
+                            ? s.videoDurationSeconds
+                            : 60;
+                          const reportedDuration = Number.isFinite(video.duration) && video.duration > 0
+                            ? video.duration
+                            : fallbackDuration;
+                          const duration = Math.max(0.001, Math.min(reportedDuration, 60));
+                          const progress = Math.min(100, (video.currentTime / duration) * 100);
+                          setActiveStoryViewer((prev) => (
+                            prev &&
+                            !prev.paused &&
+                            prev.userIndex === activeStoryViewer.userIndex &&
+                            prev.slideIndex === activeStoryViewer.slideIndex
+                              ? { ...prev, progress }
+                              : prev
+                          ));
+                          if (video.currentTime >= duration) {
+                            video.pause();
+                            advanceStoryVideo();
+                          }
+                        }}
+                        onEnded={advanceStoryVideo}
                         style={{
                           objectPosition: `${storyCrop.x}% ${storyCrop.y}%`,
                           transform: `scale(${storyCrop.zoom}) translateZ(0)`,

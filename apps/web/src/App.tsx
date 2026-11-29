@@ -1236,6 +1236,7 @@ export function App() {
   const [storyMuted, setStoryMuted] = useState(false);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
   const storyAudioRef = useRef<HTMLAudioElement | null>(null);
+  const storyAudioSlideIdRef = useRef<string | null>(null);
   const [storyActivityModalOpen, setStoryActivityModalOpen] = useState(false);
   const [msgReactionsModal, setMsgReactionsModal] = useState<ChatMessage | null>(null);
   const [msgReactionsFilter, setMsgReactionsFilter] = useState<string>("all");
@@ -4260,6 +4261,32 @@ export function App() {
   const activeStoryIsMine = activeStoryViewer
     ? Boolean(stories[activeStoryViewer.userIndex]?.me)
     : false;
+  const prepareStoryAudio = useCallback(
+    (slide?: { id?: string; music?: StoryEditorSlide["music"] }, playImmediately = false) => {
+      const source = slide?.music?.audioData ?? slide?.music?.audioUrl;
+      const audio = storyAudioRef.current;
+      if (!source || !audio) return;
+
+      if (audio.getAttribute("src") !== source) {
+        audio.pause();
+        audio.src = source;
+        audio.load();
+        storyAudioSlideIdRef.current = null;
+      }
+
+      if (playImmediately && !storyMuted) {
+        const start = slide?.music?.startSeconds ?? 0;
+        if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+          try {
+            audio.currentTime = start;
+            storyAudioSlideIdRef.current = slide?.id ?? null;
+          } catch {}
+        }
+        void audio.play().catch(() => {});
+      }
+    },
+    [storyMuted],
+  );
   useEffect(() => {
     if (activeStoryUserIndex === undefined) return;
     setStories((previous) => {
@@ -4308,17 +4335,30 @@ export function App() {
   useEffect(() => {
     const audio = storyAudioRef.current;
     const music = activeStorySlide?.music;
-    if (!audio || !activeStoryViewer || activeStoryViewer.paused || storyMuted || (!music?.audioUrl && !music?.audioData)) {
+    const source = music?.audioData ?? music?.audioUrl;
+    if (!audio || !activeStoryViewer || activeStoryViewer.paused || storyMuted || !source) {
       try {
         audio?.pause();
       } catch {}
       return;
     }
 
-    const start = music.startSeconds ?? 0;
-    try {
-      audio.currentTime = start;
-    } catch {}
+    if (audio.getAttribute("src") !== source) {
+      audio.pause();
+      audio.src = source;
+      audio.load();
+      storyAudioSlideIdRef.current = null;
+    }
+
+    if (
+      storyAudioSlideIdRef.current !== activeStorySlide?.id &&
+      audio.readyState >= HTMLMediaElement.HAVE_METADATA
+    ) {
+      try {
+        audio.currentTime = music.startSeconds ?? 0;
+        storyAudioSlideIdRef.current = activeStorySlide?.id ?? null;
+      } catch {}
+    }
 
     const playPromise = audio.play();
     if (playPromise !== undefined) {
@@ -7168,7 +7208,11 @@ export function App() {
                 <button
                   key={story.n}
                   className="nt1"
+                  onPointerEnter={() => {
+                    if (story.sl.length) prepareStoryAudio(story.sl[0]);
+                  }}
                   onClick={() => {
+                    if (story.sl.length) prepareStoryAudio(story.sl[0], true);
                     if (story.me) {
                       if (!story.sl.length) {
                         setNewStoryModalOpen(true);
@@ -12721,6 +12765,32 @@ export function App() {
       )}
 
       {/* ===== Full-Screen Interactive Story Viewer ===== */}
+      <audio
+        ref={storyAudioRef}
+        style={{ display: "none" }}
+        preload="auto"
+        onLoadedMetadata={(event) => {
+          const music = activeStorySlide?.music;
+          if (!activeStoryViewer || !music || !activeStorySlide) return;
+          try {
+            event.currentTarget.currentTime = music.startSeconds ?? 0;
+            storyAudioSlideIdRef.current = activeStorySlide.id;
+          } catch {}
+        }}
+        onCanPlay={(event) => {
+          if (!activeStoryViewer || activeStoryViewer.paused || storyMuted || !activeStorySlide?.music) return;
+          void event.currentTarget.play().catch(() => {});
+        }}
+        onTimeUpdate={(event) => {
+          const music = activeStorySlide?.music;
+          if (!music) return;
+          const start = music.startSeconds ?? 0;
+          const end = start + (music.durationSeconds ?? 5);
+          if (event.currentTarget.currentTime >= end || event.currentTarget.currentTime < start) {
+            event.currentTarget.currentTime = start;
+          }
+        }}
+      />
       {activeStoryViewer && (
         <div
           className="sv"
@@ -12801,26 +12871,6 @@ export function App() {
                         }}
                       />
                     )}
-                    {s.music?.audioUrl || s.music?.audioData ? (
-                      <audio
-                        ref={storyAudioRef}
-                        src={s.music.audioData ?? s.music.audioUrl}
-                        style={{ display: "none" }}
-                        preload="auto"
-                        onLoadedMetadata={(event) => {
-                          event.currentTarget.currentTime = s.music?.startSeconds ?? 0;
-                        }}
-                        onTimeUpdate={(event) => {
-                          const music = s.music;
-                          if (!music) return;
-                          const start = music.startSeconds ?? 0;
-                          const end = start + (music.durationSeconds ?? 5);
-                          if (event.currentTarget.currentTime >= end || event.currentTarget.currentTime < start) {
-                            event.currentTarget.currentTime = start;
-                          }
-                        }}
-                      />
-                    ) : null}
                     {s.music && (
                       <div className={`story-music-tag ${s.music.stickerStyle || "cover"}`}>
                         {s.music.stickerStyle === "minimal" ? (

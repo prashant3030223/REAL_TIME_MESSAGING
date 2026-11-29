@@ -282,7 +282,6 @@ export function createStoriesRouter(
       }
 
       const key = getR2StoryVideoKey(ownerId, parsedMediaId.data);
-      let metadataContentType: string | undefined;
       if (!story) {
         const metadata = await attachmentStorage.headObject(key);
         if (
@@ -291,25 +290,17 @@ export function createStoriesRouter(
         ) {
           throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
         }
-        metadataContentType = metadata.contentType;
       }
       if (story) await requireStoryAccess(ownerId, userId, story.audience);
 
-      const object = await attachmentStorage.getObject(key, range);
-      response.status(object.statusCode ?? (object.contentRange ? 206 : 200));
-      response.setHeader("Content-Type", object.contentType ?? metadataContentType ?? "video/mp4");
-      response.setHeader("Content-Disposition", "inline");
-      response.setHeader("Accept-Ranges", "bytes");
-      response.setHeader("Cache-Control", "private, max-age=30");
-      response.setHeader("X-Content-Type-Options", "nosniff");
-      response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-      if (object.contentLength !== undefined) response.setHeader("Content-Length", object.contentLength);
-      if (object.contentRange) response.setHeader("Content-Range", object.contentRange);
-      object.body.on("error", (error: Error) => {
-        if (!response.headersSent) next(error);
-        else response.destroy(error);
-      });
-      object.body.pipe(response);
+      const signedUrl = await attachmentStorage.getPresignedObjectUrl(key, 5 * 60);
+      response
+        .status(302)
+        .setHeader("Location", signedUrl)
+        .setHeader("Cache-Control", "private, max-age=5")
+        .setHeader("Vary", "Cookie")
+        .setHeader("Referrer-Policy", "no-referrer")
+        .end();
     } catch (error) {
       next(error);
     }

@@ -5,6 +5,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { Readable } from "node:stream";
 import { ApiError } from "./errors.js";
 
@@ -30,6 +31,7 @@ export type R2AttachmentStorage = {
     contentRange?: string;
     statusCode?: number;
   }>;
+  getPresignedObjectUrl(key: string, expiresInSeconds: number): Promise<string>;
   deleteObject(key: string): Promise<void>;
 };
 
@@ -128,6 +130,19 @@ export function createR2AttachmentStorage(env: NodeJS.ProcessEnv = process.env):
         ...(result.ContentRange ? { contentRange: result.ContentRange } : {}),
         ...(result.$metadata.httpStatusCode ? { statusCode: result.$metadata.httpStatusCode } : {}),
       };
+    },
+
+    async getPresignedObjectUrl(key, expiresInSeconds) {
+      const { client, bucket } = getConfiguration();
+      return getSignedUrl(
+        client,
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ResponseCacheControl: "private, max-age=30",
+        }),
+        { expiresIn: expiresInSeconds },
+      );
     },
 
     async deleteObject(key) {

@@ -170,7 +170,7 @@ test("authenticated stories persist and are returned after a fresh load", async 
   }
 });
 
-test("story videos upload to object storage and support authorized range reads", async () => {
+test("story videos upload to object storage and redirect authorized ranges to signed URLs", async () => {
   const sessionToken = randomBytes(32).toString("base64url");
   const userId = "00000000-0000-4000-8000-000000000101";
   const storyId = "00000000-0000-4000-8000-000000000102";
@@ -223,6 +223,10 @@ test("story videos upload to object storage and support authorized range reads",
         statusCode: 206,
       };
     },
+    async getPresignedObjectUrl(key, expiresInSeconds) {
+      assert.equal(expiresInSeconds, 5 * 60);
+      return `https://r2.example.test/${key}?signature=test`;
+    },
     async deleteObject(key) {
       objects.delete(key);
     },
@@ -271,10 +275,16 @@ test("story videos upload to object storage and support authorized range reads",
     assert.equal(uploadResult.media.url, videoUrl);
     assert.equal(uploadResult.media.sizeBytes, videoBytes.length);
 
-    const previewResponse = await fetch(`${baseUrl}${videoUrl}`, { headers: { cookie } });
-    assert.equal(previewResponse.status, 200);
-    assert.equal(previewResponse.headers.get("cache-control"), "private, max-age=30");
-    assert.deepEqual(Buffer.from(await previewResponse.arrayBuffer()), videoBytes);
+    const previewResponse = await fetch(`${baseUrl}${videoUrl}`, {
+      headers: { cookie },
+      redirect: "manual",
+    });
+    assert.equal(previewResponse.status, 302);
+    assert.equal(
+      previewResponse.headers.get("location"),
+      `https://r2.example.test/stories/${userId}/${mediaId}?signature=test`,
+    );
+    assert.equal(previewResponse.headers.get("cache-control"), "private, max-age=5");
     assert.equal(headObjectCalls, 1, "unpublished owner previews still validate object metadata");
 
     const createResponse = await fetch(`${baseUrl}/api/stories`, {
@@ -299,10 +309,13 @@ test("story videos upload to object storage and support authorized range reads",
 
     const rangeResponse = await fetch(`${baseUrl}${videoUrl}`, {
       headers: { cookie, range: "bytes=2-5" },
+      redirect: "manual",
     });
-    assert.equal(rangeResponse.status, 206);
-    assert.equal(rangeResponse.headers.get("content-range"), "bytes 2-5/10");
-    assert.deepEqual(Buffer.from(await rangeResponse.arrayBuffer()), videoBytes.subarray(2, 6));
+    assert.equal(rangeResponse.status, 302);
+    assert.equal(
+      rangeResponse.headers.get("location"),
+      `https://r2.example.test/stories/${userId}/${mediaId}?signature=test`,
+    );
     assert.equal(headObjectCalls, 1, "published story range reads avoid the redundant metadata request");
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -326,6 +339,9 @@ test("story video upload accepts exactly 50 MiB", async () => {
       throw new Error("Not expected in this test");
     },
     async getObject() {
+      throw new Error("Not expected in this test");
+    },
+    async getPresignedObjectUrl() {
       throw new Error("Not expected in this test");
     },
     async deleteObject() {},

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   Clock,
   Image as ImageIcon,
+  Loader2,
   Music as MusicIcon,
   Pause,
   PenLine,
@@ -262,7 +263,7 @@ function createBlankSlide(bgIndex = 0): StoryEditorSlide {
   };
 }
 
-function readDataUrl(file: Blob): Promise<string> {
+function readDataUrl(file: Blob, onProgress?: (progress: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -270,6 +271,11 @@ function readDataUrl(file: Blob): Promise<string> {
       else reject(new Error("Could not read the selected file."));
     };
     reader.onerror = () => reject(new Error("Could not read the selected file."));
+    reader.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress?.(Math.round((event.loaded / event.total) * 100));
+      }
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -387,6 +393,8 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
   const [step, setStep] = useState<"edit" | "preview">("edit");
   const [textEditingSlideId, setTextEditingSlideId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadMessage, setUploadMessage] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [closeFriendsOpen, setCloseFriendsOpen] = useState(false);
   const [closeFriends, setCloseFriends] = useState<CloseFriend[]>([]);
@@ -792,7 +800,12 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
     setUploading(true);
     try {
       const prepared: StoryEditorSlide[] = [];
-      for (const { file, type } of mediaFiles) {
+      for (const [index, { file, type }] of mediaFiles.entries()) {
+        const mediaLabel = type === "video" ? "video" : "photo";
+        setUploadMessage(
+          `Preparing ${mediaLabel}${mediaFiles.length > 1 ? ` ${index + 1} of ${mediaFiles.length}` : ""}…`,
+        );
+        setUploadProgress(type === "video" ? 0 : null);
         if (type === "image") {
           prepared.push({
             ...createBlankSlide(activeSlide.bg),
@@ -804,8 +817,9 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
           }
           prepared.push({
             ...createBlankSlide(activeSlide.bg),
-            video: await readDataUrl(file),
+            video: await readDataUrl(file, setUploadProgress),
           });
+          setUploadProgress(100);
         }
       }
 
@@ -824,6 +838,8 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
       onToast(error instanceof Error ? error.message : "Could not prepare the selected media.");
     } finally {
       setUploading(false);
+      setUploadProgress(null);
+      setUploadMessage("");
     }
   };
 
@@ -1276,6 +1292,30 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
         onDragLeave={index === activeIndex ? () => setDragging(false) : undefined}
         onDrop={index === activeIndex ? handleDrop : undefined}
       >
+        {(uploading || publishing) && index === activeIndex && (
+          <div className="story-processing-overlay" role="status" aria-live="polite">
+            <div className="story-processing-card">
+              <Loader2 className="story-processing-spinner" size={22} aria-hidden="true" />
+              <strong>{publishing ? "Uploading your story…" : uploadMessage}</strong>
+              {uploading && uploadProgress !== null && (
+                <>
+                  <div
+                    className="story-processing-progress"
+                    role="progressbar"
+                    aria-label="Video preparation"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={uploadProgress}
+                  >
+                    <span style={{ width: `${uploadProgress}%` }} />
+                  </div>
+                  <span className="story-processing-percent">{uploadProgress}%</span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Canvas Top Progress Indicator */}
         <div className="story-canvas-top-bar" />
 

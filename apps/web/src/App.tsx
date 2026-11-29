@@ -1244,6 +1244,8 @@ export function App() {
   const [storyMuted, setStoryMuted] = useState(false);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
   const storyVideoAdvanceRef = useRef<string | null>(null);
+  const storyVideoStartedRef = useRef<string | null>(null);
+  const storyViewerOpenedAtRef = useRef(0);
   const storyAudioRef = useRef<HTMLAudioElement | null>(null);
   const storyAudioSlideIdRef = useRef<string | null>(null);
   const [storyActivityModalOpen, setStoryActivityModalOpen] = useState(false);
@@ -4201,7 +4203,10 @@ export function App() {
 
   // Story Navigation: Next and Previous
   const handleStoryNext = useCallback((e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
+    if (e) {
+      e.stopPropagation();
+      if (Date.now() - storyViewerOpenedAtRef.current < 300) return;
+    }
     setActiveStoryViewer((prev) => {
       if (!prev) return null;
       const currentUserStories = stories[prev.userIndex];
@@ -4230,7 +4235,10 @@ export function App() {
   }, [stories]);
 
   const handleStoryPrev = useCallback((e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
+    if (e) {
+      e.stopPropagation();
+      if (Date.now() - storyViewerOpenedAtRef.current < 300) return;
+    }
     setActiveStoryViewer((prev) => {
       if (!prev) return null;
       if (prev.slideIndex > 0) {
@@ -4260,15 +4268,22 @@ export function App() {
 
   const advanceStoryVideo = () => {
     if (!activeStoryViewer) return;
-    const slideKey = `${activeStoryViewer.userIndex}:${activeStoryViewer.slideIndex}`;
-    if (storyVideoAdvanceRef.current === slideKey) return;
+    const activeSlide = stories[activeStoryViewer.userIndex]?.sl[activeStoryViewer.slideIndex];
+    const slideKey = `${activeStoryViewer.userIndex}:${activeStoryViewer.slideIndex}:${activeSlide?.id ?? ""}`;
+    if (
+      storyVideoStartedRef.current !== slideKey ||
+      storyVideoAdvanceRef.current === slideKey
+    ) return;
     storyVideoAdvanceRef.current = slideKey;
     handleStoryNext();
   };
 
-  useEffect(() => {
+  const openStoryViewer = (userIndex: number) => {
+    storyViewerOpenedAtRef.current = Date.now();
+    storyVideoStartedRef.current = null;
     storyVideoAdvanceRef.current = null;
-  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex]);
+    setActiveStoryViewer({ userIndex, slideIndex: 0, progress: 0, paused: false });
+  };
 
   const activeStoryUserIndex = activeStoryViewer?.userIndex;
   const activeStoryUser = activeStoryViewer
@@ -4277,6 +4292,14 @@ export function App() {
   const activeStorySlide = activeStoryViewer
     ? stories[activeStoryViewer.userIndex]?.sl[activeStoryViewer.slideIndex]
     : undefined;
+  useEffect(() => {
+    storyVideoAdvanceRef.current = null;
+    storyVideoStartedRef.current = null;
+  }, [
+    activeStoryViewer?.userIndex,
+    activeStoryViewer?.slideIndex,
+    activeStorySlide?.id,
+  ]);
   const activeStoryIsMine = activeStoryViewer
     ? Boolean(stories[activeStoryViewer.userIndex]?.me)
     : false;
@@ -7236,10 +7259,10 @@ export function App() {
                       if (!story.sl.length) {
                         setNewStoryModalOpen(true);
                       } else {
-                        setActiveStoryViewer({ userIndex: 0, slideIndex: 0, progress: 0, paused: false });
+                        openStoryViewer(0);
                       }
                     } else {
-                      setActiveStoryViewer({ userIndex: idx, slideIndex: 0, progress: 0, paused: false });
+                      openStoryViewer(idx);
                     }
                   }}
                   aria-label={story.me ? "Your story" : `${story.n} story`}
@@ -12835,7 +12858,7 @@ export function App() {
               const s = u?.sl[activeStoryViewer.slideIndex];
               if (!u || !s) return null;
               const storyCrop = normalizeStoryCrop(s.crop);
-              const storySlideKey = s.id ?? `${u.userId ?? u.n}:${activeStoryViewer.slideIndex}`;
+              const storySlideKey = `${activeStoryViewer.userIndex}:${activeStoryViewer.slideIndex}:${s.id ?? ""}`;
 
               return (
                 <>
@@ -12867,7 +12890,11 @@ export function App() {
                         autoPlay
                         playsInline
                         muted={storyMuted}
+                        onPlaying={() => {
+                          storyVideoStartedRef.current = storySlideKey;
+                        }}
                         onTimeUpdate={(event) => {
+                          if (storyVideoStartedRef.current !== storySlideKey) return;
                           const video = event.currentTarget;
                           const fallbackDuration = typeof s.videoDurationSeconds === "number" &&
                             Number.isFinite(s.videoDurationSeconds) &&

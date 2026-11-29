@@ -7038,6 +7038,17 @@ export function App() {
       if (chatFilter === "locked") return c.type === "locked";
       return true;
     });
+  const emptyChatsMessage = searchQuery.trim()
+    ? chatFilter === "all"
+      ? "No chats match your search."
+      : "No chats match this search and filter."
+    : chatFilter === "unread"
+      ? "You're all caught up. No unread chats."
+      : chatFilter === "groups"
+        ? "No group chats yet."
+        : chatFilter === "locked"
+          ? "No locked chats yet."
+          : "No conversations yet.";
   const unreadChatsCount = chats.reduce((total, chat) => total + chat.u, 0);
 
   const deleteCurrentChat = async () => {
@@ -7469,9 +7480,20 @@ export function App() {
               );
             })
           ) : (
-            <p style={{ padding: 24, color: "var(--mut)", textAlign: "center" }}>
-              No chats match. Try a different name or filter.
-            </p>
+            <div className="chat-list-empty" role="status">
+              <p>{emptyChatsMessage}</p>
+              {(searchQuery.trim() || chatFilter !== "all") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setChatFilter("all");
+                  }}
+                >
+                  Show all chats
+                </button>
+              )}
+            </div>
           )}
         </div>
       </section>

@@ -378,6 +378,32 @@ textarea:focus-visible {
   transform: translateZ(0);
 }
 
+.chat-list-empty {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--mut);
+  text-align: center;
+}
+
+.chat-list-empty p {
+  max-width: 240px;
+  margin: 0;
+  line-height: 1.45;
+}
+
+.chat-list-empty button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  color: var(--acc);
+  font-size: 13px;
+}
+
 .row {
   display: flex;
   gap: 12px;

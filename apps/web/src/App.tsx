@@ -1243,11 +1243,47 @@ export function App() {
   const [newStoryModalOpen, setNewStoryModalOpen] = useState(false);
   const [storyMuted, setStoryMuted] = useState(false);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const storyVideoPreloadRef = useRef<{
+    source: string;
+    element: HTMLVideoElement;
+  } | null>(null);
+  const releaseStoryVideoPreload = useCallback((source?: string) => {
+    const preload = storyVideoPreloadRef.current;
+    if (!preload || (source && preload.source !== source)) return;
+    preload.element.pause();
+    preload.element.removeAttribute("src");
+    preload.element.load();
+    preload.element.remove();
+    storyVideoPreloadRef.current = null;
+  }, []);
+  const preloadStoryVideo = useCallback((source?: string) => {
+    if (!source || typeof document === "undefined") return;
+    const current = storyVideoPreloadRef.current;
+    if (current?.source === source) return;
+    releaseStoryVideoPreload();
+
+    const element = document.createElement("video");
+    element.preload = "auto";
+    element.muted = true;
+    element.playsInline = true;
+    element.setAttribute("aria-hidden", "true");
+    element.tabIndex = -1;
+    element.style.position = "fixed";
+    element.style.width = "1px";
+    element.style.height = "1px";
+    element.style.opacity = "0";
+    element.style.pointerEvents = "none";
+    element.src = source;
+    document.body.appendChild(element);
+    element.load();
+    storyVideoPreloadRef.current = { source, element };
+  }, [releaseStoryVideoPreload]);
   const storyVideoAdvanceRef = useRef<string | null>(null);
   const storyVideoStartedRef = useRef<string | null>(null);
   const storyViewerOpenedAtRef = useRef(0);
   const storyAudioRef = useRef<HTMLAudioElement | null>(null);
   const storyAudioSlideIdRef = useRef<string | null>(null);
+  useEffect(() => () => releaseStoryVideoPreload(), [releaseStoryVideoPreload]);
   const [storyActivityModalOpen, setStoryActivityModalOpen] = useState(false);
   const [msgReactionsModal, setMsgReactionsModal] = useState<ChatMessage | null>(null);
   const [msgReactionsFilter, setMsgReactionsFilter] = useState<string>("all");
@@ -4149,7 +4185,16 @@ export function App() {
       const img = new Image();
       img.src = nextUser.sl[0].img;
     }
-  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, stories]);
+    const nextVideoSlide = userStories.sl
+      .slice(sIdx + 1)
+      .find((slide) => Boolean(slide.video));
+    const nextUserVideoSlide = stories
+      .slice(uIdx + 1)
+      .map((story) => story.sl.find((slide) => Boolean(slide.video)))
+      .find((slide) => slide !== undefined);
+    if (userStories.sl[sIdx]?.video) return;
+    preloadStoryVideo((nextVideoSlide ?? nextUserVideoSlide)?.video);
+  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, preloadStoryVideo, stories]);
 
   // Photo stories show for 5 seconds; video stories advance with playback.
   useEffect(() => {
@@ -7252,6 +7297,10 @@ export function App() {
                   className="nt1"
                   onPointerEnter={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0]);
+                    preloadStoryVideo(story.sl.find((slide) => Boolean(slide.video))?.video);
+                  }}
+                  onPointerDown={() => {
+                    preloadStoryVideo(story.sl.find((slide) => Boolean(slide.video))?.video);
                   }}
                   onClick={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0], true);
@@ -12892,6 +12941,15 @@ export function App() {
                         muted={storyMuted}
                         onPlaying={() => {
                           storyVideoStartedRef.current = storySlideKey;
+                          releaseStoryVideoPreload(s.video);
+                          const nextVideoSlide = u.sl
+                            .slice(activeStoryViewer.slideIndex + 1)
+                            .find((slide) => Boolean(slide.video));
+                          const nextUserVideoSlide = stories
+                            .slice(activeStoryViewer.userIndex + 1)
+                            .map((story) => story.sl.find((slide) => Boolean(slide.video)))
+                            .find((slide) => slide !== undefined);
+                          preloadStoryVideo((nextVideoSlide ?? nextUserVideoSlide)?.video);
                         }}
                         onTimeUpdate={(event) => {
                           if (storyVideoStartedRef.current !== storySlideKey) return;

@@ -1263,7 +1263,7 @@ export function App() {
     releaseStoryVideoPreload();
 
     const element = document.createElement("video");
-    element.preload = "auto";
+    element.preload = "metadata";
     element.muted = true;
     element.playsInline = true;
     element.setAttribute("aria-hidden", "true");
@@ -1916,6 +1916,10 @@ export function App() {
         me: true,
         sl: remoteOwn?.sl ?? [],
       };
+      const firstVideo = remoteStories
+        .flatMap((story) => story.sl)
+        .find((slide) => Boolean(slide.video));
+      preloadStoryVideo(firstVideo?.video);
       setStories([
         ownStory,
         ...remoteStories.filter((story) => !story.me),
@@ -1930,7 +1934,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentUserId, isLoggedIn, showToast]);
+  }, [currentUserId, isLoggedIn, preloadStoryVideo, showToast]);
 
   const visibleStoryItems = stories.map((story, index) => ({ story, index }));
   const blockedPeerIdsRef = useRef(new Set<string>());

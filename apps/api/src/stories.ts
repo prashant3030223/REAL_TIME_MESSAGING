@@ -282,18 +282,22 @@ export function createStoriesRouter(
       }
 
       const key = getR2StoryVideoKey(ownerId, parsedMediaId.data);
-      const metadata = await attachmentStorage.headObject(key);
-      if (
-        metadata.metadata["ownerid"] !== ownerId ||
-        metadata.metadata["storymediaid"] !== parsedMediaId.data
-      ) {
-        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      let metadataContentType: string | undefined;
+      if (!story) {
+        const metadata = await attachmentStorage.headObject(key);
+        if (
+          metadata.metadata["ownerid"] !== ownerId ||
+          metadata.metadata["storymediaid"] !== parsedMediaId.data
+        ) {
+          throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+        }
+        metadataContentType = metadata.contentType;
       }
       if (story) await requireStoryAccess(ownerId, userId, story.audience);
 
       const object = await attachmentStorage.getObject(key, range);
       response.status(object.statusCode ?? (object.contentRange ? 206 : 200));
-      response.setHeader("Content-Type", object.contentType ?? metadata.contentType ?? "video/mp4");
+      response.setHeader("Content-Type", object.contentType ?? metadataContentType ?? "video/mp4");
       response.setHeader("Content-Disposition", "inline");
       response.setHeader("Accept-Ranges", "bytes");
       response.setHeader("Cache-Control", "private, no-store");

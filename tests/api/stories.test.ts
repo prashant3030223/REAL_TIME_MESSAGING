@@ -183,6 +183,7 @@ test("story videos upload to object storage and support authorized range reads",
     contentType: string;
     metadata: Record<string, string>;
   }>();
+  let headObjectCalls = 0;
   const attachmentStorage: R2AttachmentStorage = {
     async uploadObject(key, body, contentType, metadata) {
       const chunks: Buffer[] = [];
@@ -190,6 +191,7 @@ test("story videos upload to object storage and support authorized range reads",
       objects.set(key, { body: Buffer.concat(chunks), contentType, metadata });
     },
     async headObject(key) {
+      headObjectCalls++;
       const object = objects.get(key);
       if (!object) throw new Error("Missing test object");
       return {
@@ -272,6 +274,7 @@ test("story videos upload to object storage and support authorized range reads",
     const previewResponse = await fetch(`${baseUrl}${videoUrl}`, { headers: { cookie } });
     assert.equal(previewResponse.status, 200);
     assert.deepEqual(Buffer.from(await previewResponse.arrayBuffer()), videoBytes);
+    assert.equal(headObjectCalls, 1, "unpublished owner previews still validate object metadata");
 
     const createResponse = await fetch(`${baseUrl}/api/stories`, {
       method: "POST",
@@ -299,6 +302,7 @@ test("story videos upload to object storage and support authorized range reads",
     assert.equal(rangeResponse.status, 206);
     assert.equal(rangeResponse.headers.get("content-range"), "bytes 2-5/10");
     assert.deepEqual(Buffer.from(await rangeResponse.arrayBuffer()), videoBytes.subarray(2, 6));
+    assert.equal(headObjectCalls, 1, "published story range reads avoid the redundant metadata request");
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());

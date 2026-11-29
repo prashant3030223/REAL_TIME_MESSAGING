@@ -2670,6 +2670,7 @@ export function App() {
 
   // Messages Container Ref for auto-scroll
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesContentRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const previousMessageScrollTargetRef = useRef<{
     chatId: number;
@@ -4149,7 +4150,10 @@ export function App() {
 
     if (shouldScroll && isVisible) {
       let scrollFrame = 0;
+      let settleFrame = 0;
       let transitionTimer = 0;
+      let settleTimer = 0;
+      let resizeObserver: ResizeObserver | null = null;
       const scrollToLatestMessage = () => {
         const container = messagesScrollRef.current;
         if (container) {
@@ -4157,6 +4161,16 @@ export function App() {
           messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "auto" });
         }
       };
+      const scheduleScrollToLatestMessage = () => {
+        cancelAnimationFrame(settleFrame);
+        settleFrame = requestAnimationFrame(scrollToLatestMessage);
+      };
+      const content = messagesContentRef.current;
+      if (content && typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(scheduleScrollToLatestMessage);
+        resizeObserver.observe(content);
+        settleTimer = window.setTimeout(() => resizeObserver?.disconnect(), 800);
+      }
       const layoutFrame = requestAnimationFrame(() => {
         scrollToLatestMessage();
         scrollFrame = requestAnimationFrame(() => {
@@ -4172,7 +4186,10 @@ export function App() {
       return () => {
         cancelAnimationFrame(layoutFrame);
         cancelAnimationFrame(scrollFrame);
+        cancelAnimationFrame(settleFrame);
         window.clearTimeout(transitionTimer);
+        window.clearTimeout(settleTimer);
+        resizeObserver?.disconnect();
       };
     }
   }, [activeTab, isChatPaneVisible, currentChat.id, currentChat.msgs, isTyping]);
@@ -7593,7 +7610,8 @@ export function App() {
 
         {/* Messages Feed */}
         <div className="msgs" ref={messagesScrollRef} aria-live="polite">
-          <div className="day">Today</div>
+          <div className="msgs-content" ref={messagesContentRef}>
+            <div className="day">Today</div>
 
           {currentChat.msgs.map((m, idx) => {
             const isMe = m.type === "me";
@@ -7893,7 +7911,8 @@ export function App() {
             </div>
           )}
 
-          <div ref={messagesEndRef} />
+            <div ref={messagesEndRef} />
+          </div>
         </div>
 
         {/* Replying Banner Bar */}

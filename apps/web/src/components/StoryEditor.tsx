@@ -987,7 +987,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
           const videoUrl = await uploadStoryVideo(file, mediaId, setUploadProgress);
           uploadedVideos.push(videoUrl);
           prepared.push({
-            ...createBlankSlide(activeSlide.bg),
+            ...createBlankSlide(),
             video: videoUrl,
             videoDurationSeconds: Math.min(duration, MAX_VIDEO_DURATION_SECONDS),
           });
@@ -1458,7 +1458,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
         className={`spv story-new-canvas ${step === "preview" ? " story-preview-mode" : ""}${
           dragging && index === activeIndex ? " story-drop-active" : ""
         }`}
-        style={{ background: STORY_BGS[slide.bg] ?? STORY_BGS[0] }}
+        style={{ background: slide.video ? "#000" : STORY_BGS[slide.bg] ?? STORY_BGS[0] }}
         onClick={() => {
           if (activeStickerId) setActiveStickerId(null);
         }}
@@ -2006,19 +2006,21 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
             <div className="story-mobile-inflow-controls">
               {/* Palette swatches + Photo button */}
               <div className="story-palette-photo-row">
-                <div className="story-swatches-group">
-                  {STORY_BGS.map((bgGradient, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      className={`story-swatch-circle ${activeSlide.bg === i ? "active" : ""}`}
-                      style={{ background: bgGradient }}
-                      onClick={() => updateSlide({ bg: i })}
-                      title={`Background ${i + 1}`}
-                      aria-label={`Background ${i + 1}`}
-                    />
-                  ))}
-                </div>
+                {!activeSlide.video && (
+                  <div className="story-swatches-group">
+                    {STORY_BGS.map((bgGradient, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`story-swatch-circle ${activeSlide.bg === i ? "active" : ""}`}
+                        style={{ background: bgGradient }}
+                        onClick={() => updateSlide({ bg: i })}
+                        title={`Background ${i + 1}`}
+                        aria-label={`Background ${i + 1}`}
+                      />
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   className="story-pill-action-btn"
@@ -2038,7 +2040,9 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
                       key={s.id}
                       type="button"
                       className={`story-mini-thumb ${idx === activeIndex ? "active" : ""}`}
-                      style={{ background: s.img ? undefined : STORY_BGS[s.bg] ?? STORY_BGS[0] }}
+                      style={{
+                        background: s.video ? "#000" : s.img ? undefined : STORY_BGS[s.bg] ?? STORY_BGS[0],
+                      }}
                       onClick={() => {
                         if (drawingMode) setDrawingMode(false);
                         setActiveStickerId(null);
@@ -2188,21 +2192,23 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
             </div>
 
             {/* Section 2: Background */}
-            <div className="story-section">
-              <span className="story-section-title">Background</span>
-              <div className="story-swatches-group">
-                {STORY_BGS.map((bgGradient, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    className={`story-swatch-circle ${activeSlide.bg === i ? "active" : ""}`}
-                    style={{ background: bgGradient }}
-                    onClick={() => updateSlide({ bg: i })}
-                    title={`Background ${i + 1}`}
-                  />
-                ))}
+            {!activeSlide.video && (
+              <div className="story-section">
+                <span className="story-section-title">Background</span>
+                <div className="story-swatches-group">
+                  {STORY_BGS.map((bgGradient, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      className={`story-swatch-circle ${activeSlide.bg === i ? "active" : ""}`}
+                      style={{ background: bgGradient }}
+                      onClick={() => updateSlide({ bg: i })}
+                      title={`Background ${i + 1}`}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Section 3: Slides */}
             <div className="story-section">
@@ -2214,7 +2220,9 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
                       key={s.id}
                       type="button"
                       className={`story-mini-thumb ${idx === activeIndex ? "active" : ""}`}
-                      style={{ background: s.img ? undefined : STORY_BGS[s.bg] ?? STORY_BGS[0] }}
+                      style={{
+                        background: s.video ? "#000" : s.img ? undefined : STORY_BGS[s.bg] ?? STORY_BGS[0],
+                      }}
                       onClick={() => {
                         if (drawingMode) setDrawingMode(false);
                         setActiveStickerId(null);

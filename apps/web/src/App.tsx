@@ -12915,7 +12915,7 @@ export function App() {
                     key={storySlideKey}
                     className="sbody"
                     style={{
-                      background: STORY_BGS[s.bg],
+                      background: s.video ? "#000" : STORY_BGS[s.bg],
                     }}
                   >
                     {s.img && (

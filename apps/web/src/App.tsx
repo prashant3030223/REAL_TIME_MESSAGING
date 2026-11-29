@@ -174,6 +174,13 @@ export interface StoryUser {
   sl: StorySlide[];
 }
 
+function getStoryEntrySlideIndex(slides: StorySlide[], fallback = 0): number {
+  for (let index = slides.length - 1; index >= 0; index--) {
+    if (slides[index]?.video) return index;
+  }
+  return fallback;
+}
+
 function normalizeStoryOwner(value?: string | null): string {
   return value?.trim().toLowerCase().replace(/^@/, "") ?? "";
 }
@@ -4225,7 +4232,7 @@ export function App() {
       if (nextIdx < stories.length) {
         return {
           userIndex: nextIdx,
-          slideIndex: 0,
+          slideIndex: getStoryEntrySlideIndex(stories[nextIdx]?.sl ?? []),
           progress: 0,
           paused: false,
         };
@@ -4257,7 +4264,10 @@ export function App() {
         const prevUserStories = stories[prevUserIdx]!;
         return {
           userIndex: prevUserIdx,
-          slideIndex: Math.max(0, prevUserStories.sl.length - 1),
+          slideIndex: getStoryEntrySlideIndex(
+            prevUserStories.sl,
+            Math.max(0, prevUserStories.sl.length - 1),
+          ),
           progress: 0,
           paused: false,
         };
@@ -4282,7 +4292,12 @@ export function App() {
     storyViewerOpenedAtRef.current = Date.now();
     storyVideoStartedRef.current = null;
     storyVideoAdvanceRef.current = null;
-    setActiveStoryViewer({ userIndex, slideIndex: 0, progress: 0, paused: false });
+    setActiveStoryViewer({
+      userIndex,
+      slideIndex: getStoryEntrySlideIndex(stories[userIndex]?.sl ?? []),
+      progress: 0,
+      paused: false,
+    });
   };
 
   const activeStoryUserIndex = activeStoryViewer?.userIndex;
@@ -7251,10 +7266,14 @@ export function App() {
                   key={story.n}
                   className="nt1"
                   onPointerEnter={() => {
-                    if (story.sl.length) prepareStoryAudio(story.sl[0]);
+                    if (story.sl.length) {
+                      prepareStoryAudio(story.sl[getStoryEntrySlideIndex(story.sl)]);
+                    }
                   }}
                   onClick={() => {
-                    if (story.sl.length) prepareStoryAudio(story.sl[0], true);
+                    if (story.sl.length) {
+                      prepareStoryAudio(story.sl[getStoryEntrySlideIndex(story.sl)], true);
+                    }
                     if (story.me) {
                       if (!story.sl.length) {
                         setNewStoryModalOpen(true);

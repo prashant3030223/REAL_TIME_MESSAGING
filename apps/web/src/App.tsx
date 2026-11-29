@@ -2651,6 +2651,7 @@ export function App() {
 
   // Messages Container Ref for auto-scroll
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const previousMessageScrollTargetRef = useRef<{
     chatId: number;
     messageCount: number;
@@ -4129,9 +4130,13 @@ export function App() {
 
     if (shouldScroll && isVisible) {
       let scrollFrame = 0;
+      let transitionTimer = 0;
       const scrollToLatestMessage = () => {
         const container = messagesScrollRef.current;
-        if (container) container.scrollTop = container.scrollHeight;
+        if (container) {
+          container.scrollTop = container.scrollHeight;
+          messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "auto" });
+        }
       };
       const layoutFrame = requestAnimationFrame(() => {
         scrollToLatestMessage();
@@ -4139,9 +4144,16 @@ export function App() {
           scrollToLatestMessage();
         });
       });
+      if (
+        window.matchMedia("(max-width: 820px)").matches &&
+        (!previousTarget || previousTarget.chatId !== currentChat.id || becameVisible)
+      ) {
+        transitionTimer = window.setTimeout(scrollToLatestMessage, 300);
+      }
       return () => {
         cancelAnimationFrame(layoutFrame);
         cancelAnimationFrame(scrollFrame);
+        window.clearTimeout(transitionTimer);
       };
     }
   }, [activeTab, isChatPaneVisible, currentChat.id, currentChat.msgs, isTyping]);
@@ -7855,6 +7867,7 @@ export function App() {
             </div>
           )}
 
+          <div ref={messagesEndRef} />
         </div>
 
         {/* Replying Banner Bar */}

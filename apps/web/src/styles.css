@@ -11286,6 +11286,20 @@ body[data-wp="mesh"]::before {
   font-size: 12px;
 }
 
+.auth-username-feedback-slot {
+  min-height: 14px;
+  overflow: hidden;
+}
+
+.auth-username-feedback-slot > p {
+  margin: 0;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .auth-signout-note {
   margin: -7px 0 0;
   color: #8994aa;

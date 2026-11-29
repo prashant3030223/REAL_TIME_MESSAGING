@@ -770,7 +770,7 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
                         aria-describedby={usernameCheckMessage ? "auth-username-feedback" : undefined}
                       />
                     </div>
-                    {usernameCheckMessage && (
+                    <div className="auth-username-feedback-slot" aria-live="polite">
                       <p
                         id="auth-username-feedback"
                         className={
@@ -784,7 +784,7 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
                       >
                         {usernameCheckMessage}
                       </p>
-                    )}
+                    </div>
                   </div>
 
                   {/* 3D Memoji Avatar Selector */}

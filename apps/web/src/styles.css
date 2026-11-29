@@ -2926,6 +2926,23 @@ html.rm * {
   cursor: crosshair;
 }
 
+.wsb-erasing .cv canvas {
+  cursor: none;
+}
+
+.eraser-cursor {
+  position: absolute;
+  z-index: 2;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  will-change: left, top, width, height;
+}
+
 .tbar {
   position: absolute;
   left: 8px;

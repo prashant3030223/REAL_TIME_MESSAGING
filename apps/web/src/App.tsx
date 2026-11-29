@@ -2505,7 +2505,7 @@ export function App() {
   const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
   const [workspaceStateReady, setWorkspaceStateReady] = useState(false);
   const [workspaceLoadError, setWorkspaceLoadError] = useState("");
-  const [workspaceWhiteboardSnapshot, setWorkspaceWhiteboardSnapshot] = useState<string | null>(null);
+  const [whiteboardRestoreVersion, setWhiteboardRestoreVersion] = useState(0);
   const [wsTool, setWsTool] = useState<"pen" | "hl" | "er">("pen");
   const [wsColor, setWsColor] = useState("#12a67a");
   const [wsBrushWidth, setWsBrushWidth] = useState(4);
@@ -2545,10 +2545,19 @@ export function App() {
 
   // Canvas Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const eraserCursorRef = useRef<HTMLDivElement | null>(null);
+  const whiteboardSnapshotRef = useRef<string | null>(null);
+  const whiteboardRestoreGenerationRef = useRef(0);
   const canvasUndoStack = useRef<ImageData[]>([]);
   const isDrawing = useRef(false);
   const lastPos = useRef<[number, number]>([0, 0]);
   const whiteboardStrokeIdRef = useRef<string | null>(null);
+  const updateWhiteboardSnapshot = useCallback((snapshot: string | null, restoreCanvas = true) => {
+    whiteboardSnapshotRef.current = snapshot;
+    if (restoreCanvas) {
+      setWhiteboardRestoreVersion((version) => version + 1);
+    }
+  }, []);
   const persistWhiteboard = useCallback((canvas: HTMLCanvasElement): string | null => {
     let snapshot: string;
     try {
@@ -2569,11 +2578,11 @@ export function App() {
   const publishWhiteboardSnapshot = useCallback((canvas: HTMLCanvasElement) => {
     const snapshot = persistWhiteboard(canvas);
     if (!snapshot) return;
-    setWorkspaceWhiteboardSnapshot(snapshot);
+    updateWhiteboardSnapshot(snapshot, false);
     if (workspaceId) {
       realtime.sendWhiteboardSnapshot(workspaceId, snapshot);
     }
-  }, [persistWhiteboard, workspaceId]);
+  }, [persistWhiteboard, updateWhiteboardSnapshot, workspaceId]);
   const sendWorkspaceEvent = useCallback((
     type: "collab:notes" | "collab:task" | "collab:sticky",
     payload: Record<string, unknown>,
@@ -2702,7 +2711,7 @@ export function App() {
         setWsNotes(workspace.state?.notes ?? "");
         setWsTasks(workspace.state?.tasks ?? []);
         setStickyCards(workspace.state?.stickyCards ?? []);
-        setWorkspaceWhiteboardSnapshot(workspace.state?.whiteboardSnapshot ?? null);
+        updateWhiteboardSnapshot(workspace.state?.whiteboardSnapshot ?? null);
         setWorkspaceStateReady(true);
       } catch (error) {
         if (cancelled) return;
@@ -2720,7 +2729,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [isLoggedIn, currentUserId, showToast]);
+  }, [isLoggedIn, currentUserId, showToast, updateWhiteboardSnapshot]);
 
   useEffect(() => {
     if (wsTab !== "board") return;
@@ -2754,7 +2763,8 @@ export function App() {
     if (wsTab !== "board" || !workspaceStateReady) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const savedCanvas = workspaceWhiteboardSnapshot;
+    const renderGeneration = ++whiteboardRestoreGenerationRef.current;
+    const savedCanvas = whiteboardSnapshotRef.current;
     const context = canvas.getContext("2d");
     if (!context) return;
     context.clearRect(0, 0, canvas.width, canvas.height);
@@ -2765,7 +2775,7 @@ export function App() {
 
     const image = new Image();
     image.onload = () => {
-      if (canvasRef.current !== canvas) return;
+      if (canvasRef.current !== canvas || whiteboardRestoreGenerationRef.current !== renderGeneration) return;
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
       try {
         localStorage.setItem("cs_whiteboard", savedCanvas);
@@ -2775,6 +2785,7 @@ export function App() {
       }
     };
     image.onerror = () => {
+      if (canvasRef.current !== canvas || whiteboardRestoreGenerationRef.current !== renderGeneration) return;
       console.error("Could not restore the saved whiteboard image.");
       clearPersistedWhiteboard();
       showToast("The shared whiteboard image could not be loaded.");
@@ -2784,8 +2795,11 @@ export function App() {
     return () => {
       image.onload = null;
       image.onerror = null;
+      if (whiteboardRestoreGenerationRef.current === renderGeneration) {
+        whiteboardRestoreGenerationRef.current += 1;
+      }
     };
-  }, [wsTab, workspaceStateReady, workspaceWhiteboardSnapshot, clearPersistedWhiteboard, showToast]);
+  }, [wsTab, workspaceStateReady, whiteboardRestoreVersion, clearPersistedWhiteboard, showToast]);
 
   useEffect(() => {
     localStorage.removeItem("cs_requests");
@@ -3700,7 +3714,7 @@ export function App() {
     const unsubWhiteboardClear = realtime.subscribe("whiteboard:clear", (payload: any) => {
       if (!payload || payload.workspaceId !== workspaceId) return;
       clearPersistedWhiteboard();
-      setWorkspaceWhiteboardSnapshot(null);
+      updateWhiteboardSnapshot(null);
       if (canvasRef.current) {
         const ctx = canvasRef.current.getContext("2d");
         if (ctx) ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
@@ -3713,7 +3727,7 @@ export function App() {
         typeof payload.snapshot === "string" &&
         payload.snapshot.startsWith("data:image/png;base64,")
       ) {
-        setWorkspaceWhiteboardSnapshot(payload.snapshot);
+        updateWhiteboardSnapshot(payload.snapshot);
       }
     });
 
@@ -3986,6 +4000,7 @@ export function App() {
     ticTacToeGame?.gameId,
     persistWhiteboard,
     clearPersistedWhiteboard,
+    updateWhiteboardSnapshot,
   ]);
 
   useEffect(() => {
@@ -5830,12 +5845,33 @@ export function App() {
     ];
   };
 
+  const updateEraserCursor = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (wsTool !== "er") return;
+    const cursor = eraserCursorRef.current;
+    const board = e.currentTarget.closest(".wsb");
+    if (!cursor || !board) return;
+
+    const boardRect = board.getBoundingClientRect();
+    const canvasRect = e.currentTarget.getBoundingClientRect();
+    const diameter = Math.max(8, (wsBrushWidth * 8 * canvasRect.width) / e.currentTarget.width);
+    cursor.style.left = `${e.clientX - boardRect.left}px`;
+    cursor.style.top = `${e.clientY - boardRect.top}px`;
+    cursor.style.width = `${diameter}px`;
+    cursor.style.height = `${diameter}px`;
+    cursor.style.opacity = "1";
+  };
+
+  const hideEraserCursor = () => {
+    if (eraserCursorRef.current) eraserCursorRef.current.style.opacity = "0";
+  };
+
   const drawStroke = (x: number, y: number) => {
     const c = canvasRef.current;
     if (!c) return;
     const ctx = c.getContext("2d");
     if (!ctx) return;
 
+    ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.globalCompositeOperation = wsTool === "er" ? "destination-out" : "source-over";
@@ -5847,6 +5883,7 @@ export function App() {
     ctx.moveTo(lastPos.current[0], lastPos.current[1]);
     ctx.lineTo(x + 0.01, y);
     ctx.stroke();
+    ctx.restore();
     lastPos.current = [x, y];
   };
 
@@ -5873,6 +5910,7 @@ export function App() {
 
   const handlePointerDownCanvas = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    updateEraserCursor(e);
     isDrawing.current = true;
     whiteboardStrokeIdRef.current = createUuid();
     const pt = getCanvasPoint(e);
@@ -5889,6 +5927,7 @@ export function App() {
   };
 
   const handlePointerMoveCanvas = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    updateEraserCursor(e);
     if (!isDrawing.current) return;
     const from = lastPos.current;
     const pt = getCanvasPoint(e);
@@ -5910,6 +5949,7 @@ export function App() {
     );
     isDrawing.current = false;
     whiteboardStrokeIdRef.current = null;
+    if (e.pointerType === "touch") hideEraserCursor();
     if (canvasRef.current) publishWhiteboardSnapshot(canvasRef.current);
   };
 
@@ -5932,7 +5972,7 @@ export function App() {
       canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
       ctx.clearRect(0, 0, c.width, c.height);
       clearPersistedWhiteboard();
-      setWorkspaceWhiteboardSnapshot(null);
+      updateWhiteboardSnapshot(null);
       realtime.sendWhiteboardClear(workspaceId || undefined);
       showToast("Canvas cleared");
     }
@@ -9307,7 +9347,7 @@ export function App() {
             </div>
 
             {wsTab === "board" && (
-              <div className="wsb">
+              <div className={`wsb ${wsTool === "er" ? "wsb-erasing" : ""}`}>
                 <div className="cv" id="cv">
                   <canvas
                     ref={canvasRef}
@@ -9322,6 +9362,8 @@ export function App() {
                     onPointerMove={handlePointerMoveCanvas}
                     onPointerUp={handlePointerUpCanvas}
                     onPointerCancel={handlePointerUpCanvas}
+                    onPointerEnter={updateEraserCursor}
+                    onPointerLeave={hideEraserCursor}
                   />
 
                   {/* Sticky Cards on Canvas */}
@@ -9390,6 +9432,9 @@ export function App() {
                     </div>
                   ))}
                 </div>
+                {wsTool === "er" && (
+                  <div ref={eraserCursorRef} className="eraser-cursor" aria-hidden="true" />
+                )}
 
                 {/* Zoom Control */}
                 <div className="zoom glass">

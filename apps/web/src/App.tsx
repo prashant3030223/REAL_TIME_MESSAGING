@@ -2650,7 +2650,6 @@ export function App() {
   }, [showToast]);
 
   // Messages Container Ref for auto-scroll
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const previousMessageScrollTargetRef = useRef<{
     chatId: number;
@@ -4117,7 +4116,7 @@ export function App() {
       becameVisible ||
       typingStarted ||
       (
-        currentChat.msgs.length > previousTarget.messageCount &&
+        currentChat.msgs.length !== previousTarget.messageCount ||
         lastMessageId !== previousTarget.lastMessageId
       );
     previousMessageScrollTargetRef.current = {
@@ -4130,9 +4129,14 @@ export function App() {
 
     if (shouldScroll && isVisible) {
       let scrollFrame = 0;
+      const scrollToLatestMessage = () => {
+        const container = messagesScrollRef.current;
+        if (container) container.scrollTop = container.scrollHeight;
+      };
       const layoutFrame = requestAnimationFrame(() => {
+        scrollToLatestMessage();
         scrollFrame = requestAnimationFrame(() => {
-          messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+          scrollToLatestMessage();
         });
       });
       return () => {
@@ -7851,7 +7855,6 @@ export function App() {
             </div>
           )}
 
-          <div ref={messagesEndRef} />
         </div>
 
         {/* Replying Banner Bar */}

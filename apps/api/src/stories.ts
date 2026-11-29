@@ -300,7 +300,7 @@ export function createStoriesRouter(
       response.setHeader("Content-Type", object.contentType ?? metadataContentType ?? "video/mp4");
       response.setHeader("Content-Disposition", "inline");
       response.setHeader("Accept-Ranges", "bytes");
-      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("Cache-Control", "private, max-age=30");
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
       if (object.contentLength !== undefined) response.setHeader("Content-Length", object.contentLength);

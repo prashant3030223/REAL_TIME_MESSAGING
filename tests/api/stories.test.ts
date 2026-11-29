@@ -273,6 +273,7 @@ test("story videos upload to object storage and support authorized range reads",
 
     const previewResponse = await fetch(`${baseUrl}${videoUrl}`, { headers: { cookie } });
     assert.equal(previewResponse.status, 200);
+    assert.equal(previewResponse.headers.get("cache-control"), "private, max-age=30");
     assert.deepEqual(Buffer.from(await previewResponse.arrayBuffer()), videoBytes);
     assert.equal(headObjectCalls, 1, "unpublished owner previews still validate object metadata");
 

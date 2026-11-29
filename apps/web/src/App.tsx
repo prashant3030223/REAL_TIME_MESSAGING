@@ -1263,9 +1263,13 @@ export function App() {
     releaseStoryVideoPreload();
 
     const element = document.createElement("video");
-    element.preload = "metadata";
+    element.preload = "auto";
     element.muted = true;
     element.playsInline = true;
+    element.onloadeddata = () => {
+      element.preload = "none";
+      element.pause();
+    };
     element.setAttribute("aria-hidden", "true");
     element.tabIndex = -1;
     element.style.position = "fixed";

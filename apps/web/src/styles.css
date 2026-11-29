@@ -10633,7 +10633,10 @@ body[data-wp="mesh"]::before {
   }
 
   .wsh .wsa {
-    display: contents;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 2px;
   }
 
   .wsh .wsa .chip {
@@ -10647,13 +10650,16 @@ body[data-wp="mesh"]::before {
 
   .wsh .wsa .btn {
     display: flex;
-    width: 100%;
+    min-width: 0;
     min-height: 44px;
     align-items: center;
     justify-content: center;
     gap: 8px;
     margin: 2px 0 12px;
+    padding-right: 8px;
+    padding-left: 8px;
     border-radius: 13px;
+    white-space: nowrap;
   }
 
   .seg {

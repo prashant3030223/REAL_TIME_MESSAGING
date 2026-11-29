@@ -7352,13 +7352,18 @@ export function App() {
                 [user.displayName, user.username, user.email]
                   .some((identity) => storyIdentities.has(normalizeStoryOwner(identity)))
               );
+              const storyChat = chats.find((chat) =>
+                (story.userId && chat.peerUserId === story.userId) ||
+                [chat.n, chat.nick, chat.peerUsername]
+                  .some((identity) => storyIdentities.has(normalizeStoryOwner(identity)))
+              );
               const isOwnAccountStory = story.me || Boolean(
                 (currentUserId && story.userId === currentUserId) ||
                 [story.n, story.username].some((identity) => ownStoryNames.has(normalizeStoryOwner(identity)))
               );
               const storyAvatar = isOwnAccountStory
-                ? userProfile.avatar || storyOwner?.avatar || ""
-                : storyOwner?.avatar || "";
+                ? userProfile.avatar || story.avatar || storyOwner?.avatar || ""
+                : story.avatar || storyOwner?.avatar || storyChat?.avatar || "";
               const storyAvatarName = isOwnAccountStory
                 ? userProfile.name
                 : storyOwner?.displayName || story.n;

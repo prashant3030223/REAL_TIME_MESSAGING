@@ -1,13 +1,21 @@
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { Router } from "express";
 import type { Request } from "express";
 import { z } from "zod";
 import type { Pool } from "pg";
 import { ApiError } from "./errors.js";
 import type { AppLogger } from "./logger.js";
+import { createR2AttachmentStorage, getR2StoryVideoKey } from "./objectStorage.js";
+import type { R2AttachmentStorage } from "./objectStorage.js";
 import { resolveSessionUserId, SESSION_COOKIE_NAME } from "./auth.js";
 import { areUsersConnected } from "./connections.js";
 
 const StoryIdSchema = z.string().uuid();
+const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024;
+const MAX_STORY_VIDEO_SECONDS = 60;
+const storyVideoUrl = (ownerId: string, mediaId: string) =>
+  `/api/stories/media/${ownerId}/${mediaId}`;
 const StoryTextLayerSchema = z.object({
   id: z.string().uuid(),
   text: z.string().max(500),
@@ -54,7 +62,8 @@ const StoryContentSchema = z.object({
   textLayers: z.array(StoryTextLayerSchema).max(20).optional(),
   stickers: z.array(StoryStickerSchema).max(20).optional(),
   audience: z.enum(["connections", "close_friends"]).optional(),
-  video: z.string().max(5_000_000).optional(),
+  video: z.string().max(7_100_000).optional(),
+  videoDurationSeconds: z.number().min(0.001).max(MAX_STORY_VIDEO_SECONDS).optional(),
   music: z.object({
     title: z.string().max(200),
     artist: z.string().max(200),
@@ -84,8 +93,13 @@ const CloseFriendsSchema = z.object({
   ),
 }).strict();
 
-export function createStoriesRouter(database: Pool | undefined, logger: AppLogger) {
+export function createStoriesRouter(
+  database: Pool | undefined,
+  logger: AppLogger,
+  providedAttachmentStorage?: R2AttachmentStorage,
+) {
   const router = Router();
+  const attachmentStorage = providedAttachmentStorage ?? createR2AttachmentStorage();
 
   async function getUserId(request: Request): Promise<string> {
     if (!database) {
@@ -106,6 +120,228 @@ export function createStoriesRouter(database: Pool | undefined, logger: AppLogge
       throw new ApiError(503, "AUTHENTICATION_UNAVAILABLE", "Could not verify the current session.");
     }
   }
+
+  async function deleteStoryVideo(ownerId: string, videoUrl: string | null | undefined) {
+    const match = videoUrl?.match(/^\/api\/stories\/media\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/i);
+    if (!match || match[1]?.toLowerCase() !== ownerId.toLowerCase()) return;
+    const mediaId = match[2]!;
+    try {
+      await attachmentStorage.deleteObject(getR2StoryVideoKey(ownerId, mediaId));
+    } catch (error) {
+      logger.error({
+        ownerId,
+        mediaId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Failed to delete expired story video");
+    }
+  }
+
+  router.post("/media/:mediaId", async (request, response, next) => {
+    const parsedMediaId = StoryIdSchema.safeParse(request.params["mediaId"]);
+    if (!parsedMediaId.success) {
+      next(new ApiError(400, "INVALID_STORY_MEDIA_ID", "A valid story video is required."));
+      return;
+    }
+    const contentType = request.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (!contentType?.startsWith("video/")) {
+      next(new ApiError(415, "INVALID_STORY_VIDEO_TYPE", "Choose a supported video file."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      const declaredLengthHeader = request.headers["content-length"];
+      const declaredLength =
+        typeof declaredLengthHeader === "string" && /^\d+$/.test(declaredLengthHeader)
+          ? Number(declaredLengthHeader)
+          : undefined;
+      if (declaredLength === 0) {
+        throw new ApiError(400, "EMPTY_STORY_VIDEO", "The selected video is empty.");
+      }
+      if (declaredLength !== undefined && declaredLength > MAX_STORY_VIDEO_BYTES) {
+        throw new ApiError(413, "STORY_VIDEO_TOO_LARGE", "Story videos must be 50 MB or smaller.");
+      }
+
+      let sizeBytes = 0;
+      const countedBody = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          sizeBytes += chunk.length;
+          if (sizeBytes > MAX_STORY_VIDEO_BYTES) {
+            callback(new ApiError(413, "STORY_VIDEO_TOO_LARGE", "Story videos must be 50 MB or smaller."));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      const key = getR2StoryVideoKey(userId, parsedMediaId.data);
+      const bodyPipeline = pipeline(request, countedBody);
+      const upload = attachmentStorage.uploadObject(
+        key,
+        countedBody,
+        contentType,
+        { ownerid: userId, storymediaid: parsedMediaId.data },
+        declaredLength,
+      ).catch((error: unknown) => {
+        countedBody.destroy(error instanceof Error ? error : new Error("Story video upload failed."));
+        throw error;
+      });
+      try {
+        await Promise.all([bodyPipeline, upload]);
+      } catch (error) {
+        try {
+          await attachmentStorage.deleteObject(key);
+        } catch (cleanupError) {
+          logger.error({
+            ownerId: userId,
+            mediaId: parsedMediaId.data,
+            errorName: cleanupError instanceof Error ? cleanupError.name : "UnknownError",
+          }, "Failed to clean up incomplete story video upload");
+        }
+        throw error;
+      }
+      if (sizeBytes === 0) {
+        await attachmentStorage.deleteObject(key);
+        throw new ApiError(400, "EMPTY_STORY_VIDEO", "The selected video is empty.");
+      }
+
+      response.status(201).json({
+        media: {
+          id: parsedMediaId.data,
+          url: storyVideoUrl(userId, parsedMediaId.data),
+          sizeBytes,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/media/:ownerId/:mediaId", async (request, response, next) => {
+    const parsedOwnerId = StoryIdSchema.safeParse(request.params["ownerId"]);
+    const parsedMediaId = StoryIdSchema.safeParse(request.params["mediaId"]);
+    if (!parsedOwnerId.success || !parsedMediaId.success) {
+      next(new ApiError(400, "INVALID_STORY_MEDIA_ID", "A valid story video is required."));
+      return;
+    }
+    const range = request.get("range");
+    if (range && !/^bytes=\d*-\d*$/.test(range)) {
+      next(new ApiError(416, "INVALID_STORY_VIDEO_RANGE", "The requested video range is invalid."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      const ownerId = parsedOwnerId.data;
+      const videoUrl = storyVideoUrl(ownerId, parsedMediaId.data);
+      const storyResult = await database!.query<{
+        ownerId: string;
+        audience: string;
+      }>(
+        `SELECT owner_user_id AS "ownerId",
+                COALESCE(content->>'audience', 'connections') AS audience
+         FROM app_stories
+         WHERE expires_at > now() AND content->>'video' = $1
+         LIMIT 1`,
+        [videoUrl],
+      );
+      const story = storyResult.rows[0];
+      if (story && story.ownerId !== ownerId) {
+        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      }
+      if (!story && userId !== ownerId) {
+        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      }
+
+      const key = getR2StoryVideoKey(ownerId, parsedMediaId.data);
+      const metadata = await attachmentStorage.headObject(key);
+      if (
+        metadata.metadata["ownerid"] !== ownerId ||
+        metadata.metadata["storymediaid"] !== parsedMediaId.data
+      ) {
+        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      }
+      if (story && ownerId !== userId) {
+        if (!(await areUsersConnected(database!, ownerId, userId))) {
+          throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
+        }
+        const blocked = await database!.query(
+          `SELECT 1 FROM app_user_blocks
+           WHERE (blocker_id = $1 AND blocked_id = $2)
+              OR (blocker_id = $2 AND blocked_id = $1)`,
+          [ownerId, userId],
+        );
+        if (blocked.rows[0]) {
+          throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
+        }
+        if (
+          story.audience === "close_friends" &&
+          !(await database!.query(
+            `SELECT 1 FROM app_user_close_friends
+             WHERE owner_user_id = $1 AND friend_user_id = $2`,
+            [ownerId, userId],
+          )).rows[0]
+        ) {
+          throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
+        }
+      }
+
+      const object = await attachmentStorage.getObject(key, range);
+      response.status(object.statusCode ?? (object.contentRange ? 206 : 200));
+      response.setHeader("Content-Type", object.contentType ?? metadata.contentType ?? "video/mp4");
+      response.setHeader("Content-Disposition", "inline");
+      response.setHeader("Accept-Ranges", "bytes");
+      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+      if (object.contentLength !== undefined) response.setHeader("Content-Length", object.contentLength);
+      if (object.contentRange) response.setHeader("Content-Range", object.contentRange);
+      object.body.on("error", (error: Error) => {
+        if (!response.headersSent) next(error);
+        else response.destroy(error);
+      });
+      object.body.pipe(response);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete("/media/:mediaId", async (request, response, next) => {
+    const parsedMediaId = StoryIdSchema.safeParse(request.params["mediaId"]);
+    if (!parsedMediaId.success) {
+      next(new ApiError(400, "INVALID_STORY_MEDIA_ID", "A valid story video is required."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      const videoUrl = storyVideoUrl(userId, parsedMediaId.data);
+      const published = await database!.query(
+        `SELECT 1 FROM app_stories WHERE content->>'video' = $1 LIMIT 1`,
+        [videoUrl],
+      );
+      if (published.rows[0]) {
+        response.status(204).end();
+        return;
+      }
+      const key = getR2StoryVideoKey(userId, parsedMediaId.data);
+      try {
+        const metadata = await attachmentStorage.headObject(key);
+        if (metadata.metadata["ownerid"] !== userId) {
+          throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+        }
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          response.status(204).end();
+          return;
+        }
+        throw error;
+      }
+      await attachmentStorage.deleteObject(key);
+      response.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
 
   router.get("/close-friends", async (request, response, next) => {
     try {
@@ -190,7 +426,15 @@ export function createStoriesRouter(database: Pool | undefined, logger: AppLogge
   router.get("/", async (request, response, next) => {
     try {
       const userId = await getUserId(request);
-      await database!.query("DELETE FROM app_stories WHERE expires_at <= now()");
+      const expiredStories = await database!.query<{
+        ownerId: string;
+        video: string | null;
+      }>(
+        `DELETE FROM app_stories
+         WHERE expires_at <= now()
+         RETURNING owner_user_id AS "ownerId", content->>'video' AS video`,
+      );
+      await Promise.all(expiredStories.rows.map((story) => deleteStoryVideo(story.ownerId, story.video)));
       const result = await database!.query(
         `SELECT story.id, story.owner_user_id AS "ownerId",
                 owner.display_name AS "ownerName", owner.username, owner.avatar AS "ownerAvatar",
@@ -336,10 +580,12 @@ export function createStoriesRouter(database: Pool | undefined, logger: AppLogge
       const result = await database!.query(
         `DELETE FROM app_stories
          WHERE id = $1 AND owner_user_id = $2
-         RETURNING id`,
+         RETURNING id, owner_user_id AS "ownerId", content->>'video' AS video`,
         [parsedId.data, userId],
       );
       if (!result.rowCount) throw new ApiError(404, "STORY_NOT_FOUND", "This story is no longer available.");
+      const deleted = result.rows[0] as { ownerId: string; video: string | null } | undefined;
+      if (deleted) await deleteStoryVideo(deleted.ownerId, deleted.video);
       response.status(204).end();
     } catch (error) {
       next(error);

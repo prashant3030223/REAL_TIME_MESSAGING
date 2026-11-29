@@ -55,7 +55,8 @@ interface StoryDraft {
   audience: StoryAudience;
 }
 
-const MAX_VIDEO_BYTES = 3.5 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const MAX_VIDEO_DURATION_SECONDS = 60;
 const IMAGE_FILE_EXTENSION = /\.(avif|bmp|gif|heic|heif|jpe?g|png|svg|tiff?|webp)$/i;
 const VIDEO_FILE_EXTENSION = /\.(avi|m4v|mkv|mov|mp4|mpeg|mpg|webm)$/i;
 
@@ -280,6 +281,93 @@ function readDataUrl(file: Blob, onProgress?: (progress: number) => void): Promi
   });
 }
 
+function getVideoDuration(file: File): Promise<number> {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  video.src = url;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      URL.revokeObjectURL(url);
+      video.removeAttribute("src");
+      video.load();
+    };
+    video.onloadedmetadata = () => {
+      const duration = Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : MAX_VIDEO_DURATION_SECONDS;
+      cleanup();
+      resolve(duration);
+    };
+    video.onerror = () => {
+      cleanup();
+      reject(new Error("Could not read the selected video's duration."));
+    };
+  });
+}
+
+function uploadStoryVideo(
+  file: File,
+  mediaId: string,
+  onProgress: (progress: number) => void,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/stories/media/${mediaId}`);
+    request.setRequestHeader("Content-Type", getVideoContentType(file));
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    request.onerror = () => reject(new Error("Video upload failed. Check your connection and try again."));
+    request.onabort = () => reject(new Error("Video upload was cancelled."));
+    request.onload = () => {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(request.responseText);
+      } catch {
+        reject(new Error("Could not confirm the video upload."));
+        return;
+      }
+      if (request.status < 200 || request.status >= 300) {
+        const message =
+          typeof payload === "object" && payload !== null &&
+          "error" in payload && typeof payload.error === "object" &&
+          payload.error !== null && "message" in payload.error &&
+          typeof payload.error.message === "string"
+            ? payload.error.message
+            : "Could not upload the selected video.";
+        reject(new Error(message));
+        return;
+      }
+      if (
+        typeof payload !== "object" || payload === null ||
+        !("media" in payload) || typeof payload.media !== "object" ||
+        payload.media === null || !("url" in payload.media) ||
+        typeof payload.media.url !== "string"
+      ) {
+        reject(new Error("Could not confirm the video upload."));
+        return;
+      }
+      resolve(payload.media.url);
+    };
+    request.send(file);
+  });
+}
+
+async function deleteStoryVideo(videoUrl: string | undefined): Promise<void> {
+  const mediaId = videoUrl?.match(/^\/api\/stories\/media\/[0-9a-f-]{36}\/([0-9a-f-]{36})$/i)?.[1];
+  if (!mediaId) return;
+  const response = await fetch(`/api/stories/media/${mediaId}`, {
+    method: "DELETE",
+    keepalive: true,
+  });
+  if (!response.ok) {
+    throw new Error("Could not clean up the unused story video.");
+  }
+}
+
 async function prepareImage(file: File): Promise<string> {
   let bitmap: ImageBitmap | HTMLImageElement;
   try {
@@ -327,6 +415,23 @@ function getMediaType(file: File): "image" | "video" | null {
   return null;
 }
 
+function getVideoContentType(file: File): string {
+  const mimeType = file.type.toLowerCase();
+  if (mimeType.startsWith("video/")) return mimeType;
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const fallbackTypes: Record<string, string> = {
+    avi: "video/x-msvideo",
+    m4v: "video/mp4",
+    mkv: "video/x-matroska",
+    mov: "video/quicktime",
+    mp4: "video/mp4",
+    mpeg: "video/mpeg",
+    mpg: "video/mpeg",
+    webm: "video/webm",
+  };
+  return fallbackTypes[extension ?? ""] ?? "video/mp4";
+}
+
 function slideHasContent(slide: StoryEditorSlide): boolean {
   return Boolean(
     slide.img ||
@@ -364,6 +469,13 @@ function readDraft(key: string): StoryDraft | null {
         textPosition: slide.textPosition ? normalizeStoryTextPosition(slide.textPosition) : undefined,
         img: typeof slide.img === "string" ? slide.img : undefined,
         video: typeof slide.video === "string" ? slide.video : undefined,
+        videoDurationSeconds:
+          typeof slide.videoDurationSeconds === "number" &&
+          Number.isFinite(slide.videoDurationSeconds) &&
+          slide.videoDurationSeconds > 0 &&
+          slide.videoDurationSeconds <= MAX_VIDEO_DURATION_SECONDS
+            ? slide.videoDurationSeconds
+            : undefined,
         crop: slide.crop ? normalizeStoryCrop(slide.crop) : undefined,
         drawing: typeof slide.drawing === "string" ? slide.drawing : undefined,
         textLayers: [],
@@ -511,6 +623,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (uploading || publishing) return;
         if (musicPickerOpen) {
           setMusicPickerOpen(false);
           audioPreviewRef.current?.pause();
@@ -528,7 +641,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeFriendsOpen, drawingMode, emojiPickerOpen, onClose]);
+  }, [closeFriendsOpen, drawingMode, emojiPickerOpen, musicPickerOpen, onClose, publishing, uploading]);
 
   // Music Search & Category Tabs
   useEffect(() => {
@@ -778,6 +891,11 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
   const removeActiveSlide = () => {
     if (drawingMode) setDrawingMode(false);
     setActiveStickerId(null);
+    if (!slides.some((slide, index) => index !== activeIndex && slide.video === activeSlide.video)) {
+      void deleteStoryVideo(activeSlide.video).catch((error: unknown) => {
+        onToast(error instanceof Error ? error.message : "Could not remove the unused story video.");
+      });
+    }
     if (slides.length === 1) {
       setSlides([createBlankSlide()]);
       setActiveIndex(0);
@@ -798,6 +916,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
       return;
     }
     setUploading(true);
+    const uploadedVideos: string[] = [];
     try {
       const prepared: StoryEditorSlide[] = [];
       for (const [index, { file, type }] of mediaFiles.entries()) {
@@ -805,7 +924,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
         setUploadMessage(
           `Preparing ${mediaLabel}${mediaFiles.length > 1 ? ` ${index + 1} of ${mediaFiles.length}` : ""}…`,
         );
-        setUploadProgress(type === "video" ? 0 : null);
+        setUploadProgress(null);
         if (type === "image") {
           prepared.push({
             ...createBlankSlide(activeSlide.bg),
@@ -813,12 +932,24 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
           });
         } else {
           if (file.size > MAX_VIDEO_BYTES) {
-            throw new Error("Videos must be 3.5 MB or smaller to publish reliably.");
+            throw new Error("Videos must be 50 MB or smaller.");
           }
+          const duration = await getVideoDuration(file);
+          const mediaId = createUuid();
+          setUploadMessage(
+            `Uploading video${mediaFiles.length > 1 ? ` ${index + 1} of ${mediaFiles.length}` : ""}…`,
+          );
+          setUploadProgress(0);
+          const videoUrl = await uploadStoryVideo(file, mediaId, setUploadProgress);
+          uploadedVideos.push(videoUrl);
           prepared.push({
             ...createBlankSlide(activeSlide.bg),
-            video: await readDataUrl(file, setUploadProgress),
+            video: videoUrl,
+            videoDurationSeconds: Math.min(duration, MAX_VIDEO_DURATION_SECONDS),
           });
+          if (duration > MAX_VIDEO_DURATION_SECONDS) {
+            onToast("Video is longer than 60 seconds; using only the first 60 seconds.");
+          }
           setUploadProgress(100);
         }
       }
@@ -835,7 +966,10 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
       setTextEditingSlideId(null);
       setStep("edit");
     } catch (error) {
-      onToast(error instanceof Error ? error.message : "Could not prepare the selected media.");
+      const cleanupResults = await Promise.allSettled(uploadedVideos.map(deleteStoryVideo));
+      const cleanupFailed = cleanupResults.some((result) => result.status === "rejected");
+      const message = error instanceof Error ? error.message : "Could not prepare the selected media.";
+      onToast(cleanupFailed ? `${message} An unused video could not be cleaned up.` : message);
     } finally {
       setUploading(false);
       setUploadProgress(null);
@@ -1130,6 +1264,11 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
 
   const clearDraft = () => {
     if (!window.confirm("Clear all story editing content? This cannot be undone.")) return;
+    for (const slide of slides) {
+      void deleteStoryVideo(slide.video).catch((error: unknown) => {
+        onToast(error instanceof Error ? error.message : "Could not remove the unused story video.");
+      });
+    }
     setSlides([createBlankSlide()]);
     setActiveIndex(0);
     setAudience("connections");
@@ -1559,6 +1698,12 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
             loop
             muted
             playsInline
+            onTimeUpdate={(event) => {
+              const duration = slide.videoDurationSeconds;
+              if (duration && event.currentTarget.currentTime >= duration) {
+                event.currentTarget.currentTime = 0;
+              }
+            }}
             style={{
               objectPosition: `${crop.x}% ${crop.y}%`,
               transform: `scale(${crop.zoom}) translateZ(0)`,
@@ -1747,7 +1892,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
       role="dialog"
       aria-label="New story"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !uploading && !publishing) onClose();
       }}
     >
       {/* Hidden File Picker for Photo/Video */}
@@ -1782,6 +1927,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
               type="button"
               className="story-close-round-btn"
               onClick={onClose}
+              disabled={uploading || publishing}
               aria-label="Close"
               title="Close"
             >

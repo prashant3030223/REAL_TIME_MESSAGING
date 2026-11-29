@@ -60,6 +60,7 @@ export interface StoryEditorSlide {
   filter?: StoryFilterId;
   adjustments?: StoryPhotoAdjustments;
   video?: string;
+  videoDurationSeconds?: number;
   music?: StoryMusic;
   drawing?: string;
   textLayers: StoryTextLayer[];

@@ -136,7 +136,7 @@ export function createApp({
     next();
   });
   app.use("/api/workspaces", express.json({ limit: "6mb" }));
-  app.use("/api/stories", express.json({ limit: "6mb" }));
+  app.use("/api/stories", express.json({ limit: "8mb" }));
   app.use(express.json({ limit: "64kb" }));
   app.use(cookieParser());
   app.use("/api", (request, response, next) => {
@@ -207,7 +207,7 @@ export function createApp({
   app.use("/api/calls", createCallsRouter(database, logger));
   app.use("/api/connections", createConnectionsRouter(database, logger));
   app.use("/api/workspaces", createWorkspacesRouter(database, logger, onWorkspaceMembersChanged));
-  app.use("/api/stories", createStoriesRouter(database, logger));
+  app.use("/api/stories", createStoriesRouter(database, logger, attachmentStorage));
   app.use("/api/push", createPushRouter(database, logger, pushDelivery));
 
   // Static frontend serving and Single Page Application fallback for production

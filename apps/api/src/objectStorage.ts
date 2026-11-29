@@ -23,10 +23,12 @@ export type R2AttachmentStorage = {
     contentType?: string;
     metadata: R2ObjectMetadata;
   }>;
-  getObject(key: string): Promise<{
+  getObject(key: string, range?: string): Promise<{
     body: Readable;
     contentLength?: number;
     contentType?: string;
+    contentRange?: string;
+    statusCode?: number;
   }>;
   deleteObject(key: string): Promise<void>;
 };
@@ -109,9 +111,13 @@ export function createR2AttachmentStorage(env: NodeJS.ProcessEnv = process.env):
       }
     },
 
-    async getObject(key) {
+    async getObject(key, range) {
       const { client, bucket } = getConfiguration();
-      const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      const result = await client.send(new GetObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        ...(range ? { Range: range } : {}),
+      }));
       if (!(result.Body instanceof Readable)) {
         throw new ApiError(502, "ATTACHMENT_STORAGE_RESPONSE", "Attachment storage returned an invalid file stream.");
       }
@@ -119,6 +125,8 @@ export function createR2AttachmentStorage(env: NodeJS.ProcessEnv = process.env):
         body: result.Body,
         ...(result.ContentLength !== undefined ? { contentLength: result.ContentLength } : {}),
         ...(result.ContentType ? { contentType: result.ContentType } : {}),
+        ...(result.ContentRange ? { contentRange: result.ContentRange } : {}),
+        ...(result.$metadata.httpStatusCode ? { statusCode: result.$metadata.httpStatusCode } : {}),
       };
     },
 
@@ -131,6 +139,10 @@ export function createR2AttachmentStorage(env: NodeJS.ProcessEnv = process.env):
 
 export function getR2AttachmentKey(conversationId: string, attachmentId: string): string {
   return `attachments/${conversationId}/${attachmentId}`;
+}
+
+export function getR2StoryVideoKey(ownerId: string, mediaId: string): string {
+  return `stories/${ownerId}/${mediaId}`;
 }
 
 export function getR2AttachmentIds(attachments: unknown): string[] {

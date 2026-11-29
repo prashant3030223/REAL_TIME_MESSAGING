@@ -4145,11 +4145,15 @@ export function App() {
     }
   }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, stories]);
 
-  // Story Viewer Timer: Exactly 5 seconds per slide with wall-clock time sync (guarantees exact 5s on mobile & desktop)
+  // Photo stories show for 5 seconds; video stories play for their duration, capped at 60 seconds.
   useEffect(() => {
     if (!activeStoryViewer || activeStoryViewer.paused) return;
 
-    const durationMs = 5000;
+    const activeSlide = stories[activeStoryViewer.userIndex]?.sl[activeStoryViewer.slideIndex];
+    const videoDuration = activeSlide?.video
+      ? Math.min(Math.max(activeSlide.videoDurationSeconds ?? 5, 1), 60)
+      : 5;
+    const durationMs = videoDuration * 1000;
     const initialProgress = activeStoryViewer.progress;
     const startTime = Date.now() - (initialProgress / 100) * durationMs;
 
@@ -4190,7 +4194,7 @@ export function App() {
     }, 40);
 
     return () => clearInterval(interval);
-  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, activeStoryViewer?.paused]);
+  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, activeStoryViewer?.paused, stories]);
 
   // Story Navigation: Next and Previous
   const handleStoryNext = useCallback((e?: React.MouseEvent) => {
@@ -12845,7 +12849,6 @@ export function App() {
                         src={s.video}
                         autoPlay
                         playsInline
-                        loop
                         muted={storyMuted}
                         style={{
                           objectPosition: `${storyCrop.x}% ${storyCrop.y}%`,

@@ -20,6 +20,8 @@ import {
   Type as TypeIcon,
   Undo2,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { createUuid } from "../services/ids.js";
@@ -508,6 +510,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadMessage, setUploadMessage] = useState("");
   const [publishing, setPublishing] = useState(false);
+  const [previewVideoMuted, setPreviewVideoMuted] = useState(true);
   const [closeFriendsOpen, setCloseFriendsOpen] = useState(false);
   const [closeFriends, setCloseFriends] = useState<CloseFriend[]>([]);
   const [selectedCloseFriendIds, setSelectedCloseFriendIds] = useState<string[]>([]);
@@ -559,6 +562,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
   } | null>(null);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const cropPointersRef = useRef(new Map<number, { x: number; y: number }>());
   const cropOriginsRef = useRef(new Map<number, { x: number; y: number }>());
   const cropGestureMovedRef = useRef(false);
@@ -877,6 +881,46 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
       }),
     );
   }, [activeIndex]);
+
+  const handlePreview = () => {
+    if (drawingMode) setDrawingMode(false);
+    if (!hasDraftContent) {
+      onToast("Choose a photo, video or write text before previewing.");
+      return;
+    }
+    if (activeSlide.video) {
+      setPreviewVideoMuted(false);
+      if (previewVideoRef.current) {
+        const video = previewVideoRef.current;
+        video.muted = false;
+        video.volume = 1;
+        void video.play().catch(() => {
+          video.muted = true;
+          setPreviewVideoMuted(true);
+          onToast("Tap the speaker button to turn on video sound.");
+        });
+      }
+    } else {
+      setPreviewVideoMuted(true);
+    }
+    setStep("preview");
+  };
+
+  const togglePreviewVideoSound = () => {
+    const video = previewVideoRef.current;
+    const muted = !previewVideoMuted;
+    setPreviewVideoMuted(muted);
+    if (!video) return;
+    video.muted = muted;
+    if (!muted) {
+      video.volume = 1;
+      void video.play().catch(() => {
+        video.muted = true;
+        setPreviewVideoMuted(true);
+        onToast("Could not start video sound. Tap the speaker button to try again.");
+      });
+    }
+  };
 
   const addSlide = () => {
     if (drawingMode) setDrawingMode(false);
@@ -1693,10 +1737,11 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
         )}
         {slide.video && (
           <video
+            ref={index === activeIndex ? previewVideoRef : undefined}
             src={slide.video}
             autoPlay
             loop
-            muted
+            muted={step === "edit" || previewVideoMuted}
             playsInline
             onTimeUpdate={(event) => {
               const duration = slide.videoDurationSeconds;
@@ -1730,6 +1775,21 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
                 : undefined
             }
           />
+        )}
+        {step === "preview" && slide.video && index === activeIndex && (
+          <button
+            type="button"
+            className="story-canvas-tool-btn story-video-sound-toggle"
+            aria-label={previewVideoMuted ? "Turn video sound on" : "Mute video"}
+            aria-pressed={!previewVideoMuted}
+            title={previewVideoMuted ? "Turn video sound on" : "Mute video"}
+            onClick={(event) => {
+              event.stopPropagation();
+              togglePreviewVideoSound();
+            }}
+          >
+            {previewVideoMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+          </button>
         )}
 
         {/* Drawing Canvas (When drawing mode is active) */}
@@ -2057,14 +2117,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
                   <button
                     type="button"
                     className="story-preview-pink-btn"
-                    onClick={() => {
-                      if (drawingMode) setDrawingMode(false);
-                      if (!hasDraftContent) {
-                        onToast("Choose a photo, video or write text before previewing.");
-                        return;
-                      }
-                      setStep("preview");
-                    }}
+                    onClick={handlePreview}
                   >
                     <span>Preview story</span>
                     <ArrowRight size={16} />
@@ -2264,14 +2317,7 @@ export function StoryEditor({ userId, onClose, onPublish, onToast }: StoryEditor
                   <button
                     type="button"
                     className="story-preview-pink-btn"
-                    onClick={() => {
-                      if (drawingMode) setDrawingMode(false);
-                      if (!hasDraftContent) {
-                        onToast("Choose a photo, video or write text before previewing.");
-                        return;
-                      }
-                      setStep("preview");
-                    }}
+                    onClick={handlePreview}
                   >
                     <span>Preview story</span>
                     <ArrowRight size={16} />

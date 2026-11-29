@@ -598,15 +598,22 @@ export function createStoriesRouter(
          ORDER BY (story.owner_user_id = $1) DESC, story.created_at ASC`,
         [userId],
       );
-      const stories = result.rows.map((row) => {
+      const stories = await Promise.all(result.rows.map(async (row) => {
         const video = row.story["video"];
-        return typeof video === "string" && LEGACY_STORY_VIDEO_DATA_URL.test(video)
-          ? {
-              ...row,
-              story: { ...row.story, video: legacyStoryVideoUrl(row.id) },
-            }
-          : row;
-      });
+        const story = typeof video === "string" && LEGACY_STORY_VIDEO_DATA_URL.test(video)
+          ? { ...row.story, video: legacyStoryVideoUrl(row.id) }
+          : row.story;
+        const r2Video = typeof story["video"] === "string"
+          ? story["video"].match(/^\/api\/stories\/media\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/i)
+          : null;
+        const playbackUrl = r2Video?.[1]?.toLowerCase() === row.ownerId.toLowerCase() && r2Video[2]
+          ? await attachmentStorage.getPresignedObjectUrl(
+              getR2StoryVideoKey(row.ownerId, r2Video[2]),
+              5 * 60,
+            )
+          : undefined;
+        return { ...row, story, ...(playbackUrl ? { playbackUrl } : {}) };
+      }));
       response.status(200).json({ stories });
     } catch (error) {
       next(error);
@@ -637,7 +644,20 @@ export function createStoriesRouter(
       if (!result.rows[0]) {
         throw new ApiError(409, "STORY_ID_CONFLICT", "This story could not be saved.");
       }
-      response.status(201).json({ story: result.rows[0] });
+      const video = parsed.data.story.video;
+      const r2Video = typeof video === "string"
+        ? video.match(/^\/api\/stories\/media\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/i)
+        : null;
+      const playbackUrl = r2Video?.[1]?.toLowerCase() === userId.toLowerCase() && r2Video[2]
+        ? await attachmentStorage.getPresignedObjectUrl(
+            getR2StoryVideoKey(userId, r2Video[2]),
+            5 * 60,
+          )
+        : undefined;
+      response.status(201).json({
+        story: result.rows[0],
+        ...(playbackUrl ? { playbackUrl } : {}),
+      });
     } catch (error) {
       next(error);
     }

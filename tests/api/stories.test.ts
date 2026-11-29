@@ -250,6 +250,24 @@ test("story videos upload to object storage and redirect authorized ranges to si
             : [],
         };
       }
+      if (sql.includes("DELETE FROM app_stories")) return { rows: [] };
+      if (sql.includes("FROM app_stories story")) {
+        return {
+          rows: savedStory
+            ? [{
+                id: storyId,
+                ownerId: savedStory.ownerId,
+                ownerName: "Story owner",
+                ownerAvatar: null,
+                username: "story_owner",
+                story: savedStory.story,
+                createdAt: new Date(),
+                seen: false,
+                viewers: [],
+              }]
+            : [],
+        };
+      }
       throw new Error(`Unexpected story media query: ${sql}`);
     },
   } as unknown as Pool;
@@ -296,6 +314,21 @@ test("story videos upload to object storage and redirect authorized ranges to si
       }),
     });
     assert.equal(createResponse.status, 201);
+    const createResult = await createResponse.json() as { playbackUrl?: string };
+    assert.equal(
+      createResult.playbackUrl,
+      `https://r2.example.test/stories/${userId}/${mediaId}?signature=test`,
+    );
+
+    const storiesResponse = await fetch(`${baseUrl}/api/stories`, { headers: { cookie } });
+    assert.equal(storiesResponse.status, 200);
+    const storiesResult = await storiesResponse.json() as {
+      stories: Array<{ playbackUrl?: string }>;
+    };
+    assert.equal(
+      storiesResult.stories[0]?.playbackUrl,
+      `https://r2.example.test/stories/${userId}/${mediaId}?signature=test`,
+    );
 
     const overlongStoryResponse = await fetch(`${baseUrl}/api/stories`, {
       method: "POST",

@@ -178,6 +178,13 @@ function normalizeStoryOwner(value?: string | null): string {
   return value?.trim().toLowerCase().replace(/^@/, "") ?? "";
 }
 
+function getStoryPlaybackUrl(
+  slide: StorySlide | undefined,
+  playbackUrls: Record<string, string>,
+): string | undefined {
+  return slide?.id ? playbackUrls[slide.id] ?? slide.video : slide?.video;
+}
+
 export interface CallItem {
   id?: string;
   callId?: string;
@@ -1743,6 +1750,7 @@ export function App() {
   // Registered Platform Members for user discovery, search & suggestions
   const [platformUsers, setPlatformUsers] = useState<PlatformUser[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [storyPlaybackUrls, setStoryPlaybackUrls] = useState<Record<string, string>>({});
   const storySyncAccountRef = useRef<string | null>(null);
   const publishStorySlides = async (slides: StoryEditorSlide[], audience: StoryAudience) => {
     let publishedCount = 0;
@@ -1770,10 +1778,17 @@ export function App() {
         } | null;
         throw new Error(result?.error?.message || `Could not publish slide ${publishedCount + 1}.`);
       }
-      const result = await response.json() as { story?: { ownerId?: string } };
+      const result = await response.json() as {
+        story?: { ownerId?: string };
+        playbackUrl?: string;
+      };
       if (!result.story?.ownerId) throw new Error("The story was saved, but its owner could not be verified.");
 
       const slide: StorySlide = { ...draftSlide, audience, id, ago: "now" };
+      const playbackUrl = result.playbackUrl;
+      if (playbackUrl) {
+        setStoryPlaybackUrls((previous) => ({ ...previous, [id]: playbackUrl }));
+      }
       setStories((previous) => {
         const ownerIndex = previous.findIndex((story) => story.me || story.userId === result.story!.ownerId);
         if (ownerIndex < 0) {
@@ -1816,10 +1831,12 @@ export function App() {
   useEffect(() => {
     if (!isLoggedIn) {
       storySyncAccountRef.current = null;
+      setStoryPlaybackUrls({});
       return;
     }
     if (!currentUserId || storySyncAccountRef.current === currentUserId) return;
     storySyncAccountRef.current = currentUserId;
+    setStoryPlaybackUrls({});
     let cancelled = false;
     setStories((previous) => {
       const cachedOwnStory = previous.find((story) => story.me);
@@ -1849,6 +1866,7 @@ export function App() {
           ownerAvatar?: string;
           username: string;
           story: StorySlide;
+          playbackUrl?: string;
           createdAt: string;
           seen: boolean;
           viewers?: Array<{
@@ -1863,7 +1881,9 @@ export function App() {
       if (cancelled) return;
 
       const groupedStories = new Map<string, StoryUser>();
+      const playbackUrls: Record<string, string> = {};
       for (const item of result.stories) {
+        if (item.playbackUrl) playbackUrls[item.id] = item.playbackUrl;
         const isMine = item.ownerId === currentUserId;
         let group = groupedStories.get(item.ownerId);
         if (!group) {
@@ -1920,10 +1940,9 @@ export function App() {
         me: true,
         sl: remoteOwn?.sl ?? [],
       };
-      const firstVideo = remoteStories
-        .flatMap((story) => story.sl)
-        .find((slide) => Boolean(slide.video));
-      preloadStoryVideo(firstVideo?.video);
+      setStoryPlaybackUrls(playbackUrls);
+      const firstVideo = result.stories.find((item) => Boolean(item.playbackUrl || item.story.video));
+      preloadStoryVideo(firstVideo?.playbackUrl ?? firstVideo?.story.video);
       setStories([
         ownStory,
         ...remoteStories.filter((story) => !story.me),
@@ -4217,8 +4236,9 @@ export function App() {
       .map((story) => story.sl.find((slide) => Boolean(slide.video)))
       .find((slide) => slide !== undefined);
     if (userStories.sl[sIdx]?.video) return;
-    preloadStoryVideo((nextVideoSlide ?? nextUserVideoSlide)?.video);
-  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, preloadStoryVideo, stories]);
+    const nextVideo = nextVideoSlide ?? nextUserVideoSlide;
+    preloadStoryVideo(getStoryPlaybackUrl(nextVideo, storyPlaybackUrls));
+  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, preloadStoryVideo, stories, storyPlaybackUrls]);
 
   // Photo stories show for 5 seconds; video stories advance with playback.
   useEffect(() => {
@@ -7321,10 +7341,16 @@ export function App() {
                   className="nt1"
                   onPointerEnter={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0]);
-                    preloadStoryVideo(story.sl.find((slide) => Boolean(slide.video))?.video);
+                    preloadStoryVideo(getStoryPlaybackUrl(
+                      story.sl.find((slide) => Boolean(slide.video)),
+                      storyPlaybackUrls,
+                    ));
                   }}
                   onPointerDown={() => {
-                    preloadStoryVideo(story.sl.find((slide) => Boolean(slide.video))?.video);
+                    preloadStoryVideo(getStoryPlaybackUrl(
+                      story.sl.find((slide) => Boolean(slide.video)),
+                      storyPlaybackUrls,
+                    ));
                   }}
                   onClick={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0], true);
@@ -12932,6 +12958,7 @@ export function App() {
               if (!u || !s) return null;
               const storyCrop = normalizeStoryCrop(s.crop);
               const storySlideKey = `${activeStoryViewer.userIndex}:${activeStoryViewer.slideIndex}:${s.id ?? ""}`;
+              const videoSource = getStoryPlaybackUrl(s, storyPlaybackUrls);
 
               return (
                 <>
@@ -12959,13 +12986,13 @@ export function App() {
                     {s.video && (
                       <video
                         ref={storyVideoRef}
-                        src={s.video}
+                        src={videoSource}
                         autoPlay
                         playsInline
                         muted={storyMuted}
                         onPlaying={() => {
                           storyVideoStartedRef.current = storySlideKey;
-                          releaseStoryVideoPreload(s.video);
+                          releaseStoryVideoPreload(videoSource);
                           const nextVideoSlide = u.sl
                             .slice(activeStoryViewer.slideIndex + 1)
                             .find((slide) => Boolean(slide.video));
@@ -12973,7 +13000,19 @@ export function App() {
                             .slice(activeStoryViewer.userIndex + 1)
                             .map((story) => story.sl.find((slide) => Boolean(slide.video)))
                             .find((slide) => slide !== undefined);
-                          preloadStoryVideo((nextVideoSlide ?? nextUserVideoSlide)?.video);
+                          preloadStoryVideo(getStoryPlaybackUrl(
+                            nextVideoSlide ?? nextUserVideoSlide,
+                            storyPlaybackUrls,
+                          ));
+                        }}
+                        onError={() => {
+                          if (!s.id || !storyPlaybackUrls[s.id]) return;
+                          const failedSlideId = s.id;
+                          setStoryPlaybackUrls((previous) => {
+                            const next = { ...previous };
+                            delete next[failedSlideId];
+                            return next;
+                          });
                         }}
                         onTimeUpdate={(event) => {
                           if (storyVideoStartedRef.current !== storySlideKey) return;

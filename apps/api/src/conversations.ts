@@ -746,15 +746,11 @@ export function createConversationsRouter(
         peer_phone: string | null;
         peer_last_seen_at: Date | string | null;
         last_message_id: string | null;
-        last_message_conversation_id: string | null;
         last_message_sender_id: string | null;
         last_message_sender_name: string | null;
         last_message_sender_avatar: string | null;
         last_message_text: string | null;
-        last_message_attachments: unknown[] | null;
-        last_message_voice_note: Record<string, unknown> | null;
         last_message_status: MessageRow["status"] | null;
-        last_message_metadata: Record<string, unknown> | null;
         last_message_created_at: Date | string | null;
         last_message_expires_at: Date | string | null;
         unread_count: number;
@@ -768,11 +764,10 @@ export function createConversationsRouter(
                 peer.id AS peer_user_id, peer.username AS peer_username, peer.display_name AS peer_name,
                 peer.avatar AS peer_avatar, peer.phone AS peer_phone,
                 peer.last_seen_at AS peer_last_seen_at,
-                latest.id AS last_message_id, latest.conversation_id AS last_message_conversation_id,
+                latest.id AS last_message_id,
                 latest.sender_id AS last_message_sender_id, sender.display_name AS last_message_sender_name,
                 sender.avatar AS last_message_sender_avatar, latest.text AS last_message_text,
-                latest.attachments AS last_message_attachments, latest.voice_note AS last_message_voice_note,
-                latest.status AS last_message_status, latest.metadata AS last_message_metadata,
+                latest.status AS last_message_status,
                 latest.created_at AS last_message_created_at, latest.expires_at AS last_message_expires_at,
                 unread.unread_count
          FROM app_conversation_members own
@@ -808,7 +803,7 @@ export function createConversationsRouter(
            WHERE member.conversation_id = c.id
          ) group_members ON c.type IN ('group', 'channel')
          LEFT JOIN LATERAL (
-           SELECT m.*
+           SELECT m.id, m.sender_id, m.text, m.status, m.created_at, m.expires_at
            FROM app_messages m
            WHERE m.conversation_id = c.id
              AND (m.expires_at IS NULL OR m.expires_at > now())
@@ -858,20 +853,19 @@ export function createConversationsRouter(
         unreadCount: row.unread_count ?? 0,
         updatedAt: new Date(row.updated_at).toISOString(),
         ...(row.last_message_id ? {
-          lastMessage: toMessage({
+          lastMessage: {
             id: row.last_message_id,
-            conversation_id: row.last_message_conversation_id!,
-            sender_id: row.last_message_sender_id!,
-            sender_name: row.last_message_sender_name!,
-            sender_avatar: row.last_message_sender_avatar,
+            conversationId: row.id,
+            senderId: row.last_message_sender_id!,
+            senderName: row.last_message_sender_name!,
+            senderAvatar: row.last_message_sender_avatar ?? "",
             text: row.last_message_text!,
-            attachments: row.last_message_attachments,
-            voice_note: row.last_message_voice_note,
+            timestamp: new Date(row.last_message_created_at!).toISOString(),
             status: row.last_message_status!,
-            metadata: row.last_message_metadata ?? {},
-            created_at: row.last_message_created_at!,
-            expires_at: row.last_message_expires_at,
-          }),
+            ...(row.last_message_expires_at
+              ? { expiresAt: new Date(row.last_message_expires_at).toISOString() }
+              : {}),
+          },
         } : {}),
       }));
       const deduplicatedConversations = [];

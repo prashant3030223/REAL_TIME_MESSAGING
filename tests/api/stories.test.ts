@@ -21,6 +21,14 @@ test("authenticated stories persist and are returned after a fresh load", async 
       if (sql.includes("SELECT user_id FROM app_sessions")) {
         return { rows: [{ user_id: userId }] };
       }
+      if (sql.includes("FROM app_stories") && sql.includes("WHERE id = $1")) {
+        const story = savedStory?.story as { video?: string } | undefined;
+        return {
+          rows: savedStory && story?.video
+            ? [{ ownerId: userId, audience: "close_friends", video: story.video }]
+            : [],
+        };
+      }
       if (sql.includes("INSERT INTO app_stories")) {
         savedStory = {
           id: values[0],
@@ -36,6 +44,7 @@ test("authenticated stories persist and are returned after a fresh load", async 
       }
       if (sql.includes("FROM app_stories story")) {
         assert.match(sql, /story\.expires_at > now\(\)/);
+        assert.match(sql, /AND story\.owner_user_id = \$1/);
         return {
           rows: savedStory
             ? [{
@@ -143,10 +152,17 @@ test("authenticated stories persist and are returned after a fresh load", async 
     assert.deepEqual(result.stories[0]?.story.textPosition, { x: 32, y: 68 });
     assert.equal(result.stories[0]?.story.filter, "warm");
     assert.equal(result.stories[0]?.story.audience, "close_friends");
-    assert.equal(result.stories[0]?.story.video, videoData);
+    assert.equal(result.stories[0]?.story.video, `/api/stories/legacy-media/${storyId}`);
     assert.equal(result.stories[0]?.story.textLayers?.[0]?.text, "On the road");
     assert.equal(result.stories[0]?.story.stickers?.[0]?.text, "Toronto");
     assert.equal(result.stories[0]?.story.music?.startSeconds, 12);
+
+    const legacyMediaResponse = await fetch(`${baseUrl}/api/stories/legacy-media/${storyId}`, {
+      headers: { cookie, range: "bytes=0-3" },
+    });
+    assert.equal(legacyMediaResponse.status, 206);
+    assert.equal(legacyMediaResponse.headers.get("content-range"), "bytes 0-3/4718592");
+    assert.deepEqual(Buffer.from(await legacyMediaResponse.arrayBuffer()), Buffer.alloc(4));
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());

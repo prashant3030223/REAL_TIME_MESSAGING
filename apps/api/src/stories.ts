@@ -14,8 +14,11 @@ import { areUsersConnected } from "./connections.js";
 const StoryIdSchema = z.string().uuid();
 const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024;
 const MAX_STORY_VIDEO_SECONDS = 60;
+const LEGACY_STORY_VIDEO_DATA_URL = /^data:(video\/[a-z0-9.+-]+);base64,([a-z0-9+/]*={0,2})$/i;
 const storyVideoUrl = (ownerId: string, mediaId: string) =>
   `/api/stories/media/${ownerId}/${mediaId}`;
+const legacyStoryVideoUrl = (storyId: string) =>
+  `/api/stories/legacy-media/${storyId}`;
 const StoryTextLayerSchema = z.object({
   id: z.string().uuid(),
   text: z.string().max(500),
@@ -133,6 +136,32 @@ export function createStoriesRouter(
         mediaId,
         errorName: error instanceof Error ? error.name : "UnknownError",
       }, "Failed to delete expired story video");
+    }
+  }
+
+  async function requireStoryAccess(ownerId: string, userId: string, audience: string) {
+    if (ownerId === userId) return;
+    if (!(await areUsersConnected(database!, ownerId, userId))) {
+      throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
+    }
+    const blocked = await database!.query(
+      `SELECT 1 FROM app_user_blocks
+       WHERE (blocker_id = $1 AND blocked_id = $2)
+          OR (blocker_id = $2 AND blocked_id = $1)`,
+      [ownerId, userId],
+    );
+    if (blocked.rows[0]) {
+      throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
+    }
+    if (
+      audience === "close_friends" &&
+      !(await database!.query(
+        `SELECT 1 FROM app_user_close_friends
+         WHERE owner_user_id = $1 AND friend_user_id = $2`,
+        [ownerId, userId],
+      )).rows[0]
+    ) {
+      throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
     }
   }
 
@@ -260,30 +289,7 @@ export function createStoriesRouter(
       ) {
         throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
       }
-      if (story && ownerId !== userId) {
-        if (!(await areUsersConnected(database!, ownerId, userId))) {
-          throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
-        }
-        const blocked = await database!.query(
-          `SELECT 1 FROM app_user_blocks
-           WHERE (blocker_id = $1 AND blocked_id = $2)
-              OR (blocker_id = $2 AND blocked_id = $1)`,
-          [ownerId, userId],
-        );
-        if (blocked.rows[0]) {
-          throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
-        }
-        if (
-          story.audience === "close_friends" &&
-          !(await database!.query(
-            `SELECT 1 FROM app_user_close_friends
-             WHERE owner_user_id = $1 AND friend_user_id = $2`,
-            [ownerId, userId],
-          )).rows[0]
-        ) {
-          throw new ApiError(403, "STORY_ACCESS_DENIED", "You cannot view this story.");
-        }
-      }
+      if (story) await requireStoryAccess(ownerId, userId, story.audience);
 
       const object = await attachmentStorage.getObject(key, range);
       response.status(object.statusCode ?? (object.contentRange ? 206 : 200));
@@ -300,6 +306,86 @@ export function createStoriesRouter(
         else response.destroy(error);
       });
       object.body.pipe(response);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/legacy-media/:storyId", async (request, response, next) => {
+    const parsedStoryId = StoryIdSchema.safeParse(request.params["storyId"]);
+    if (!parsedStoryId.success) {
+      next(new ApiError(400, "INVALID_STORY_ID", "A valid story is required."));
+      return;
+    }
+    const range = request.get("range");
+    if (range && !/^bytes=\d*-\d*$/.test(range)) {
+      next(new ApiError(416, "INVALID_STORY_VIDEO_RANGE", "The requested video range is invalid."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      const result = await database!.query<{
+        ownerId: string;
+        audience: string;
+        video: string | null;
+      }>(
+        `SELECT owner_user_id AS "ownerId",
+                COALESCE(content->>'audience', 'connections') AS audience,
+                content->>'video' AS video
+         FROM app_stories
+         WHERE id = $1 AND expires_at > now()`,
+        [parsedStoryId.data],
+      );
+      const story = result.rows[0];
+      if (!story?.video) {
+        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      }
+      await requireStoryAccess(story.ownerId, userId, story.audience);
+
+      const dataUrl = story.video.match(LEGACY_STORY_VIDEO_DATA_URL);
+      if (!dataUrl?.[1] || !dataUrl[2]) {
+        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      }
+      const video = Buffer.from(dataUrl[2], "base64");
+      if (video.length === 0) {
+        throw new ApiError(404, "STORY_VIDEO_NOT_FOUND", "This story video is no longer available.");
+      }
+
+      let start = 0;
+      let end = video.length - 1;
+      if (range) {
+        const rangeMatch = range.match(/^bytes=(\d*)-(\d*)$/);
+        const startValue = rangeMatch?.[1] ?? "";
+        const endValue = rangeMatch?.[2] ?? "";
+        if (!startValue) {
+          const suffixLength = Number(endValue);
+          if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+            response.status(416).setHeader("Content-Range", `bytes */${video.length}`).end();
+            return;
+          }
+          start = Math.max(video.length - suffixLength, 0);
+        } else {
+          start = Number(startValue);
+          end = endValue ? Number(endValue) : end;
+        }
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= video.length || end < start) {
+          response.status(416).setHeader("Content-Range", `bytes */${video.length}`).end();
+          return;
+        }
+        end = Math.min(end, video.length - 1);
+      }
+
+      response.status(range ? 206 : 200);
+      response.setHeader("Content-Type", dataUrl[1]);
+      response.setHeader("Content-Disposition", "inline");
+      response.setHeader("Accept-Ranges", "bytes");
+      response.setHeader("Cache-Control", "private, max-age=60");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+      response.setHeader("Content-Length", end - start + 1);
+      if (range) response.setHeader("Content-Range", `bytes ${start}-${end}/${video.length}`);
+      response.end(video.subarray(start, end + 1));
     } catch (error) {
       next(error);
     }
@@ -432,13 +518,42 @@ export function createStoriesRouter(
       }>(
         `DELETE FROM app_stories
          WHERE expires_at <= now()
-         RETURNING owner_user_id AS "ownerId", content->>'video' AS video`,
+         RETURNING owner_user_id AS "ownerId",
+           CASE
+             WHEN content->>'video' ~* '^/api/stories/media/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+             THEN content->>'video'
+             ELSE NULL
+           END AS video`,
       );
-      await Promise.all(expiredStories.rows.map((story) => deleteStoryVideo(story.ownerId, story.video)));
-      const result = await database!.query(
+      void Promise.all(expiredStories.rows.map((story) => deleteStoryVideo(story.ownerId, story.video)))
+        .catch((error: unknown) => {
+          logger.error({
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          }, "Failed to clean up expired story videos");
+        });
+      const result = await database!.query<{
+        id: string;
+        ownerId: string;
+        ownerName: string;
+        ownerAvatar: string | null;
+        username: string;
+        story: Record<string, unknown>;
+        createdAt: Date | string;
+        seen: boolean;
+        viewers: unknown[];
+      }>(
         `SELECT story.id, story.owner_user_id AS "ownerId",
                 owner.display_name AS "ownerName", owner.username, owner.avatar AS "ownerAvatar",
-                story.content AS story, story.created_at AS "createdAt",
+                CASE
+                  WHEN story.content->>'video' LIKE 'data:video/%;base64,%'
+                  THEN jsonb_set(
+                    story.content,
+                    '{video}',
+                    to_jsonb('/api/stories/legacy-media/' || story.id::text)
+                  )
+                  ELSE story.content
+                END AS story,
+                story.created_at AS "createdAt",
                 (view.story_id IS NOT NULL) AS seen,
                 COALESCE(
                   (
@@ -454,6 +569,7 @@ export function createStoriesRouter(
                     FROM app_story_views view_sub
                     JOIN app_users v_user ON v_user.id = view_sub.viewer_user_id
                     WHERE view_sub.story_id = story.id
+                      AND story.owner_user_id = $1
                   ),
                   '[]'::json
                 ) AS viewers
@@ -487,7 +603,16 @@ export function createStoriesRouter(
          ORDER BY (story.owner_user_id = $1) DESC, story.created_at ASC`,
         [userId],
       );
-      response.status(200).json({ stories: result.rows });
+      const stories = result.rows.map((row) => {
+        const video = row.story["video"];
+        return typeof video === "string" && LEGACY_STORY_VIDEO_DATA_URL.test(video)
+          ? {
+              ...row,
+              story: { ...row.story, video: legacyStoryVideoUrl(row.id) },
+            }
+          : row;
+      });
+      response.status(200).json({ stories });
     } catch (error) {
       next(error);
     }

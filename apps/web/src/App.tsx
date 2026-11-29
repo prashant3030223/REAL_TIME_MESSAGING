@@ -1212,13 +1212,21 @@ export function App() {
   const [isUpdatingDisappearingTimer, setIsUpdatingDisappearingTimer] = useState(false);
 
   // Stories State (Cleaned of mock data)
-  const [stories, setStories] = useState<StoryUser[]>(() =>
-    getCleanStored(
+  const [stories, setStories] = useState<StoryUser[]>(() => {
+    const cachedStories = getCleanStored<StoryUser[]>(
       "cs_stories",
       (s) => ["Aman", "Kunal", "Sneha", "Vikas"].includes(s?.n),
       [{ n: "Your story", me: true, sl: [] }]
-    )
-  );
+    );
+    return cachedStories.map((story) => ({
+      ...story,
+      sl: story.sl.map((slide) => (
+        slide.id && slide.video?.startsWith("data:video/")
+          ? { ...slide, video: `/api/stories/legacy-media/${slide.id}` }
+          : slide
+      )),
+    }));
+  });
   const storiesRef = useRef(stories);
   useEffect(() => {
     storiesRef.current = stories;
@@ -1771,25 +1779,20 @@ export function App() {
     if (!currentUserId || storySyncAccountRef.current === currentUserId) return;
     storySyncAccountRef.current = currentUserId;
     let cancelled = false;
-    setStories([{ n: "Your story", userId: currentUserId, me: true, sl: [] }]);
+    setStories((previous) => {
+      const cachedOwnStory = previous.find((story) => story.me);
+      return cachedOwnStory?.userId === currentUserId
+        ? previous
+        : [{ n: "Your story", userId: currentUserId, me: true, sl: [] }];
+    });
 
     const syncStories = async () => {
-      const accountResponse = await fetch("/api/auth/me");
-      if (accountResponse.status === 401) {
+      const response = await fetch("/api/stories");
+      if (response.status === 401) {
         setCurrentUserId(null);
         setIsLoggedIn(false);
         return;
       }
-      if (!accountResponse.ok) {
-        throw new Error("Could not verify the current account before syncing stories.");
-      }
-      const accountResult = await accountResponse.json() as { user?: { id?: string } };
-      if (accountResult.user?.id !== currentUserId) {
-        if (accountResult.user?.id) setCurrentUserId(accountResult.user.id);
-        return;
-      }
-
-      const response = await fetch("/api/stories");
       if (!response.ok) {
         const result = await response.json().catch(() => null) as {
           error?: { message?: string };

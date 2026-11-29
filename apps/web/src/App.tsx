@@ -12832,10 +12832,12 @@ export function App() {
               const s = u?.sl[activeStoryViewer.slideIndex];
               if (!u || !s) return null;
               const storyCrop = normalizeStoryCrop(s.crop);
+              const storySlideKey = s.id ?? `${u.userId ?? u.n}:${activeStoryViewer.slideIndex}`;
 
               return (
                 <>
                   <div
+                    key={storySlideKey}
                     className="sbody"
                     style={{
                       background: STORY_BGS[s.bg],

@@ -132,6 +132,14 @@ function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
 }
 
+function isUsernameUniqueViolation(error: unknown): boolean {
+  return isUniqueViolation(error) &&
+    typeof error === "object" &&
+    error !== null &&
+    "constraint" in error &&
+    error.constraint === "app_users_username_key";
+}
+
 function hashToken(token: string): Buffer {
   return createHash("sha256").update(token).digest();
 }
@@ -620,6 +628,9 @@ export function createAuthRouter(
       response.status(201).json({ user: publicUser(user) });
     } catch (error) {
       await client.query("ROLLBACK");
+      if (isUsernameUniqueViolation(error)) {
+        throw new ApiError(409, "USERNAME_TAKEN", "This username is already taken. Try another.");
+      }
       if (isUniqueViolation(error)) {
         throw new ApiError(409, "ACCOUNT_ALREADY_EXISTS", "An account with those details already exists.");
       }

@@ -11274,6 +11274,18 @@ body[data-wp="mesh"]::before {
   font-size: 12px;
 }
 
+.auth-inline-success {
+  margin: -2px 0 0;
+  color: #65d8a8;
+  font-size: 12px;
+}
+
+.auth-inline-hint {
+  margin: -2px 0 0;
+  color: #9da7bb;
+  font-size: 12px;
+}
+
 .auth-signout-note {
   margin: -7px 0 0;
   color: #8994aa;

@@ -215,6 +215,41 @@ test("POST /api/auth/register persists a custom avatar and its configuration", a
   }, database);
 });
 
+test("POST /api/auth/register reports a duplicate username separately from an existing email", async () => {
+  for (const [constraint, expectedCode] of [
+    ["app_users_username_key", "USERNAME_TAKEN"],
+    ["app_users_email_key", "ACCOUNT_ALREADY_EXISTS"],
+  ]) {
+    const database = {
+      connect: async () => ({
+        query: async (sql: string) => {
+          if (sql.includes("INSERT INTO app_users")) {
+            throw Object.assign(new Error("duplicate key"), { code: "23505", constraint });
+          }
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+    } as unknown as Pool;
+
+    await withServer(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "duplicate@example.com",
+          username: "duplicate_user",
+          password: "DuplicateUser#4381",
+        }),
+      });
+
+      assert.equal(response.status, 409);
+      const body = await response.json() as { error?: { code?: string } };
+      assert.equal(body.error?.code, expectedCode);
+    }, database);
+  }
+});
+
 test("DELETE /api/auth/account requires a session and removes the account", async () => {
   await withServer(async (baseUrl) => {
     const sendResponse = await fetch(`${baseUrl}/api/auth/send-otp`, {

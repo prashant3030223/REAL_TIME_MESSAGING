@@ -47,6 +47,8 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
+  const [usernameCheckStatus, setUsernameCheckStatus] = useState<"idle" | "checking" | "available" | "unavailable">("idle");
+  const [usernameCheckMessage, setUsernameCheckMessage] = useState("");
   const [signupConfirmPassword, setSignupConfirmPassword] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [selectedAvatar, setSelectedAvatar] = useState(DEFAULT_AVATAR);
@@ -93,6 +95,53 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
     const timer = window.setTimeout(() => setResendCountdown((value) => value - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [resendCountdown]);
+
+  useEffect(() => {
+    if (mode !== "signup") {
+      setUsernameCheckStatus("idle");
+      setUsernameCheckMessage("");
+      return;
+    }
+
+    const cleanUsername = username.trim().toLowerCase().replace(/^@/, "");
+    if (!cleanUsername) {
+      setUsernameCheckStatus("idle");
+      setUsernameCheckMessage("");
+      return;
+    }
+    if (cleanUsername.length < 3) {
+      setUsernameCheckStatus("unavailable");
+      setUsernameCheckMessage("Username must be at least 3 characters.");
+      return;
+    }
+
+    const controller = new AbortController();
+    setUsernameCheckStatus("checking");
+    setUsernameCheckMessage("Checking username...");
+    const timer = window.setTimeout(() => {
+      fetch(`/api/auth/check-username?username=${encodeURIComponent(cleanUsername)}`, {
+        signal: controller.signal,
+      })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not check username availability.");
+          return response.json();
+        })
+        .then((data: { available: boolean; error?: string; message?: string }) => {
+          setUsernameCheckStatus(data.available ? "available" : "unavailable");
+          setUsernameCheckMessage(data.available ? (data.message || "Username is available.") : (data.error || "Username is already taken."));
+        })
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          setUsernameCheckStatus("idle");
+          setUsernameCheckMessage("Could not check username now. It will be checked when you create the account.");
+        });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [username, mode]);
 
   if (!isOpen) return null;
 
@@ -354,6 +403,11 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
 
         const data = await response.json();
         if (!response.ok) {
+          if (data?.error?.code === "USERNAME_TAKEN") {
+            setUsernameCheckStatus("unavailable");
+            setUsernameCheckMessage(data.error.message || "This username is already taken. Try another.");
+            return;
+          }
           throw new Error(data?.error?.message || "Failed to create account. Please try again.");
         }
 
@@ -698,7 +752,7 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
                     <label className="auth-label" htmlFor="auth-username">
                       Username <span className="auth-label-opt">(optional)</span>
                     </label>
-                    <div className="auth-input-wrapper">
+                    <div className={`auth-input-wrapper ${usernameCheckStatus === "unavailable" ? "has-error" : ""}`}>
                       <AtSign size={16} className="auth-input-icon" />
                       <input
                         id="auth-username"
@@ -706,10 +760,31 @@ export function WhatsAppAuth({ isOpen, onSignedIn }: AuthProps) {
                         className="auth-input"
                         placeholder="e.g. prashant"
                         value={username}
-                        onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
+                        onChange={(e) => {
+                          setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""));
+                          setUsernameCheckMessage("");
+                          setUsernameCheckStatus("idle");
+                        }}
                         maxLength={30}
+                        aria-invalid={usernameCheckStatus === "unavailable"}
+                        aria-describedby={usernameCheckMessage ? "auth-username-feedback" : undefined}
                       />
                     </div>
+                    {usernameCheckMessage && (
+                      <p
+                        id="auth-username-feedback"
+                        className={
+                          usernameCheckStatus === "unavailable"
+                            ? "auth-inline-error"
+                            : usernameCheckStatus === "available"
+                            ? "auth-inline-success"
+                            : "auth-inline-hint"
+                        }
+                        role={usernameCheckStatus === "unavailable" ? "alert" : "status"}
+                      >
+                        {usernameCheckMessage}
+                      </p>
+                    )}
                   </div>
 
                   {/* 3D Memoji Avatar Selector */}

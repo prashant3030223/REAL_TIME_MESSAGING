@@ -8447,12 +8447,6 @@ export function App() {
                       storyPlaybackUrls,
                     ));
                   }}
-                  onPointerDown={() => {
-                    preloadStoryVideo(getStoryPlaybackUrl(
-                      story.sl.find((slide) => Boolean(slide.video)),
-                      storyPlaybackUrls,
-                    ));
-                  }}
                   onClick={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0], true);
                     if (story.me) {

@@ -2367,43 +2367,45 @@ export function createConversationsRouter(
     try {
       const userId = await getUserId(request);
       await requireMembership(conversationId, userId, request);
-      const result = await database.query<MessageRow>(
-        `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
-                u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
-               m.status, m.metadata, m.created_at, m.expires_at
-         FROM app_messages m
-         JOIN app_users u ON u.id = m.sender_id
-         WHERE m.conversation_id = $1
-           AND (m.expires_at IS NULL OR m.expires_at > now())
-           AND (
-             m.id IN (
-               SELECT recent.id
-               FROM app_messages recent
-               WHERE recent.conversation_id = $1
-                 AND (recent.expires_at IS NULL OR recent.expires_at > now())
-               ORDER BY recent.created_at DESC
-               LIMIT 100
+      const [result, scheduled] = await Promise.all([
+        database.query<MessageRow>(
+          `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
+                  u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
+                 m.status, m.metadata, m.created_at, m.expires_at
+           FROM app_messages m
+           JOIN app_users u ON u.id = m.sender_id
+           WHERE m.conversation_id = $1
+             AND (m.expires_at IS NULL OR m.expires_at > now())
+             AND (
+               m.id IN (
+                 SELECT recent.id
+                 FROM app_messages recent
+                 WHERE recent.conversation_id = $1
+                   AND (recent.expires_at IS NULL OR recent.expires_at > now())
+                 ORDER BY recent.created_at DESC
+                 LIMIT 100
+               )
+               OR m.metadata->>'isPinned' = 'true'
              )
-             OR m.metadata->>'isPinned' = 'true'
-           )
-         ORDER BY m.created_at DESC
-         `,
-        [conversationId],
-      );
-      const scheduled = await database.query<ScheduledMessageRow>(
-        `SELECT scheduled.id, scheduled.conversation_id, scheduled.sender_id,
-                sender.display_name AS sender_name, sender.avatar AS sender_avatar,
-                scheduled.text, scheduled.metadata, scheduled.scheduled_for,
-                scheduled.created_at, scheduled.state
-         FROM app_scheduled_messages scheduled
-         JOIN app_users sender ON sender.id = scheduled.sender_id
-         WHERE scheduled.conversation_id = $1
-           AND scheduled.sender_id = $2
-           AND scheduled.state = 'scheduled'
-         ORDER BY scheduled.created_at DESC
-         LIMIT 100`,
-        [conversationId, userId],
-      );
+           ORDER BY m.created_at DESC
+           `,
+          [conversationId],
+        ),
+        database.query<ScheduledMessageRow>(
+          `SELECT scheduled.id, scheduled.conversation_id, scheduled.sender_id,
+                  sender.display_name AS sender_name, sender.avatar AS sender_avatar,
+                  scheduled.text, scheduled.metadata, scheduled.scheduled_for,
+                  scheduled.created_at, scheduled.state
+           FROM app_scheduled_messages scheduled
+           JOIN app_users sender ON sender.id = scheduled.sender_id
+           WHERE scheduled.conversation_id = $1
+             AND scheduled.sender_id = $2
+             AND scheduled.state = 'scheduled'
+           ORDER BY scheduled.created_at DESC
+           LIMIT 100`,
+          [conversationId, userId],
+        ),
+      ]);
       const messages = [
         ...result.rows.reverse().map(toMessage),
         ...scheduled.rows.map(toScheduledMessage),

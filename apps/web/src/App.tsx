@@ -440,6 +440,13 @@ function getStored<T>(key: string, defaultVal: T): T {
   }
 }
 
+function getStoredPaneWidth(key: string, defaultWidth: number, minWidth: number, maxWidth: number): number {
+  const width = getStored<unknown>(key, defaultWidth);
+  return typeof width === "number" && Number.isFinite(width)
+    ? Math.round(Math.min(maxWidth, Math.max(minWidth, width)))
+    : defaultWidth;
+}
+
 function getStoredAccent(): string {
   return getStoredAccentColor(getStored<string | null>("cs_accent", null));
 }
@@ -666,6 +673,17 @@ export function App() {
   const [currentTheme, setCurrentTheme] = useState<"light" | "dark" | "system">(() =>
     getStored("cs_theme", "dark")
   );
+  const [chatListPaneWidth, setChatListPaneWidth] = useState(() =>
+    getStoredPaneWidth("cs_chat_list_width", 330, 260, 520)
+  );
+  const [chatInfoPaneWidth, setChatInfoPaneWidth] = useState(() =>
+    getStoredPaneWidth("cs_chat_info_width", 290, 240, 460)
+  );
+  const paneResizeRef = useRef<{
+    pane: "list" | "info";
+    startX: number;
+    startWidth: number;
+  } | null>(null);
   const [accentColor, setAccentColor] = useState(getStoredAccent);
   const [wallpaper, setWallpaper] = useState<"aurora" | "mesh" | "plain">(() =>
     getStored("cs_wallpaper", "mesh")
@@ -674,6 +692,57 @@ export function App() {
   const [reducedMotion, setReducedMotion] = useState(() => getStored("cs_rm", false));
   const [tts, setTts] = useState(() => getStored("cs_tts", false));
   const [captions, setCaptions] = useState(() => getStored("cs_captions", false));
+
+  useEffect(() => {
+    setStored("cs_chat_list_width", chatListPaneWidth);
+  }, [chatListPaneWidth]);
+
+  useEffect(() => {
+    setStored("cs_chat_info_width", chatInfoPaneWidth);
+  }, [chatInfoPaneWidth]);
+
+  const setPaneWidth = (pane: "list" | "info", width: number) => {
+    const minWidth = pane === "list" ? 260 : 240;
+    const maxWidth = pane === "list" ? 520 : 460;
+    const boundedWidth = Math.round(Math.min(maxWidth, Math.max(minWidth, width)));
+    if (pane === "list") setChatListPaneWidth(boundedWidth);
+    else setChatInfoPaneWidth(boundedWidth);
+  };
+
+  const startPaneResize = (pane: "list" | "info", event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || window.innerWidth <= 820 || (pane === "info" && window.innerWidth <= 1180)) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    paneResizeRef.current = {
+      pane,
+      startX: event.clientX,
+      startWidth: pane === "list" ? chatListPaneWidth : chatInfoPaneWidth,
+    };
+  };
+
+  const movePaneResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const resize = paneResizeRef.current;
+    if (!resize) return;
+    const delta = event.clientX - resize.startX;
+    setPaneWidth(resize.pane, resize.startWidth + (resize.pane === "list" ? delta : -delta));
+  };
+
+  const stopPaneResize = () => {
+    paneResizeRef.current = null;
+  };
+
+  const handlePaneResizeKeyDown = (
+    pane: "list" | "info",
+    event: React.KeyboardEvent<HTMLDivElement>
+  ) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    const paneDirection = pane === "list" ? direction : -direction;
+    const width = pane === "list" ? chatListPaneWidth : chatInfoPaneWidth;
+    setPaneWidth(pane, width + paneDirection * 16);
+  };
+
   const [appPin, setAppPin] = useState(false);
   const [legacyAppPin, setLegacyAppPin] = useState(() => {
     try {
@@ -7739,6 +7808,10 @@ export function App() {
     <div
       className={`app ${infoOpen ? "info-on" : ""} ${activeTab !== "chats" ? "pg" : ""}`}
       id="app"
+      style={{
+        "--chat-list-width": `${chatListPaneWidth}px`,
+        "--chat-info-width": `${chatInfoPaneWidth}px`,
+      } as React.CSSProperties}
     >
       {/* Hidden file pickers for attachments */}
       <input
@@ -7892,6 +7965,8 @@ export function App() {
           />
         </button>
       </nav>
+
+      <div className="rail-list-gap" aria-hidden="true" />
 
       {/* ===== Conversations List View ===== */}
       <section className="list glass" aria-label="Conversations">
@@ -8108,6 +8183,22 @@ export function App() {
           )}
         </div>
       </section>
+
+      <div
+        className="pane-resizer list-pane-resizer"
+        role="separator"
+        aria-label="Resize conversations panel"
+        aria-orientation="vertical"
+        aria-valuemin={260}
+        aria-valuemax={520}
+        aria-valuenow={chatListPaneWidth}
+        tabIndex={0}
+        onPointerDown={(event) => startPaneResize("list", event)}
+        onPointerMove={movePaneResize}
+        onPointerUp={stopPaneResize}
+        onPointerCancel={stopPaneResize}
+        onKeyDown={(event) => handlePaneResizeKeyDown("list", event)}
+      />
 
       {/* ===== Active Chat Main Pane (Sliding Drawer on Mobile) ===== */}
       <main className={`chat glass ${mobileChatOpen ? "open" : ""}`} id="chat">
@@ -8895,6 +8986,24 @@ export function App() {
           </>
         )}
       </main>
+
+      {infoOpen && !isCurrentChatRestricted && (
+        <div
+          className="pane-resizer info-pane-resizer"
+          role="separator"
+          aria-label="Resize chat details panel"
+          aria-orientation="vertical"
+          aria-valuemin={240}
+          aria-valuemax={460}
+          aria-valuenow={chatInfoPaneWidth}
+          tabIndex={0}
+          onPointerDown={(event) => startPaneResize("info", event)}
+          onPointerMove={movePaneResize}
+          onPointerUp={stopPaneResize}
+          onPointerCancel={stopPaneResize}
+          onKeyDown={(event) => handlePaneResizeKeyDown("info", event)}
+        />
+      )}
 
       {/* ===== Right Details / Info Panel ===== */}
       <aside className="info glass" aria-label="Chat details" hidden={isCurrentChatRestricted}>

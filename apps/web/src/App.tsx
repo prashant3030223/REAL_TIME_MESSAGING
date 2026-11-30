@@ -44,6 +44,7 @@ import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
 import { isRemoteReaction } from "./services/reactions.js";
 import { updateConversationForIncomingMessage } from "./services/conversationMessages.js";
+import { findLocalConversation } from "./services/chatIdentity.js";
 import type { AvatarConfig } from "./services/avatarConfig.js";
 import type {
   CallParticipant,
@@ -2836,6 +2837,11 @@ export function App() {
       const conversations = conversationsResult?.conversations;
       if (Array.isArray(conversations)) {
         setChats((previous) => {
+          const localByConversationId = new Map(
+            previous
+              .filter((chat) => chat.conversationId)
+              .map((chat) => [chat.conversationId!, chat])
+          );
           const localByPeer = new Map(
             previous
               .filter((chat) => chat.peerUserId)
@@ -2843,7 +2849,12 @@ export function App() {
           );
           const synced: ChatItem[] = conversations
             .map((conversation: any, index: number) => {
-            const local = conversation.peerUserId ? localByPeer.get(conversation.peerUserId) : undefined;
+            const local = findLocalConversation(
+              localByConversationId,
+              localByPeer,
+              conversation.id,
+              conversation.peerUserId,
+            );
             const name = conversation.name || conversation.peerName || "Conversation";
             const lastMessage = conversation.lastMessage;
             const isGroupConversation =
@@ -2853,6 +2864,7 @@ export function App() {
               conversationId: conversation.id,
               peerUserId: conversation.peerUserId,
               peerUsername: conversation.peerUsername,
+              nick: local?.nick,
               blocked: conversation.peerUserId
                 ? (blockedPeerIdsRef.current.has(conversation.peerUserId) ? 1 : 0)
                 : local?.blocked,
@@ -5349,10 +5361,13 @@ export function App() {
   const handleSelectChat = (chat: ChatItem) => {
     if (chat.type === "locked") {
       setInfoOpen(false);
-      setChatLockModal({ chatId: chat.id, chatName: chat.nick || chat.n });
+      setUnlockedChatId(null);
+      setCurrentChatId(chat.id);
+      setMobileChatOpen(true);
       setChatLockPin("");
       setChatLockError(null);
       setChatLockVerifying(false);
+      setChatLockModal(null);
       return;
     }
 

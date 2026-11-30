@@ -58,7 +58,9 @@ test("app PIN is hashed server-side and verified without returning the PIN", asy
     assert.deepEqual(await savedPin.json(), { hasPin: true });
 
     const status = await fetch(`${baseUrl}/api/auth/app-pin`, { headers: { Cookie: cookie } });
-    assert.deepEqual(await status.json(), { hasPin: true });
+    const statusBody = await status.json() as { hasPin: boolean; userId: string };
+    assert.equal(statusBody.hasPin, true);
+    assert.ok(statusBody.userId);
 
     const incorrect = await fetch(`${baseUrl}/api/auth/app-pin/verify`, {
       method: "POST",
@@ -78,6 +80,16 @@ test("app PIN is hashed server-side and verified without returning the PIN", asy
     const verifiedBody = await verified.json() as { verified: boolean; expiresAt: string };
     assert.equal(verifiedBody.verified, true);
     assert.ok(Date.parse(verifiedBody.expiresAt) > Date.now());
+
+    const verifiedStatus = await fetch(`${baseUrl}/api/auth/app-pin`, { headers: { Cookie: cookie } });
+    const verifiedStatusBody = await verifiedStatus.json() as {
+      hasPin: boolean;
+      userId: string;
+      expiresAt?: string;
+    };
+    assert.equal(verifiedStatusBody.hasPin, true);
+    assert.equal(verifiedStatusBody.userId, statusBody.userId);
+    assert.ok(Date.parse(verifiedStatusBody.expiresAt ?? "") > Date.now());
 
     const reusedGrant = await fetch(`${baseUrl}/api/auth/app-pin/verify`, {
       method: "POST",

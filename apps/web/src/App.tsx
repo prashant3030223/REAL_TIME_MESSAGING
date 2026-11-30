@@ -872,20 +872,36 @@ export function App() {
   const [authShowPassword, setAuthShowPassword] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [serverAppPinGrant, setServerAppPinGrant] = useState<{
+    userId: string;
+    expiresAt: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!isLoggedIn) {
       setAppPin(false);
       setLegacyAppPin("");
+      setServerAppPinGrant(null);
       return;
     }
 
     let cancelled = false;
     void fetch("/api/auth/app-pin")
       .then(async (response) => {
-        const result = await response.json() as { hasPin?: boolean; error?: { message?: string } };
+        const result = await response.json() as {
+          userId?: string;
+          hasPin?: boolean;
+          expiresAt?: string;
+          error?: { message?: string };
+        };
         if (!response.ok) throw new Error(result.error?.message || "Could not load app lock settings.");
         if (cancelled) return;
+        const grantExpiresAt = typeof result.expiresAt === "string" ? Date.parse(result.expiresAt) : NaN;
+        setServerAppPinGrant(
+          result.userId && Number.isFinite(grantExpiresAt) && grantExpiresAt > Date.now()
+            ? { userId: result.userId, expiresAt: grantExpiresAt }
+            : null,
+        );
         if (result.hasPin) {
           setAppPin(true);
           return;
@@ -2138,6 +2154,16 @@ export function App() {
   const [platformUsers, setPlatformUsers] = useState<PlatformUser[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const verifiedAppPinUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !currentUserId ||
+      !serverAppPinGrant ||
+      serverAppPinGrant.userId !== currentUserId ||
+      serverAppPinGrant.expiresAt <= Date.now()
+    ) return;
+    verifiedAppPinUserIdRef.current = currentUserId;
+    setAppPinVerifiedUntil(Math.max(Date.now(), serverAppPinGrant.expiresAt - 5_000));
+  }, [currentUserId, serverAppPinGrant]);
   useEffect(() => {
     if (verifiedAppPinUserIdRef.current === currentUserId) return;
     verifiedAppPinUserIdRef.current = null;

@@ -888,18 +888,50 @@ export function createAuthRouter(
 
   router.get("/app-pin", limiter, async (request, response) => {
     if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
-    const userId = await authenticatedAccountUserId(request, database);
-    let hasPin: boolean;
+    const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     if (database) {
-      const result = await database.query<{ has_pin: boolean }>(
-        "SELECT app_pin_hash IS NOT NULL AS has_pin FROM app_users WHERE id = $1",
-        [userId],
+      if (!sessionToken || !/^[A-Za-z0-9_-]{43}$/.test(sessionToken)) {
+        throw new ApiError(401, "UNAUTHENTICATED", "Sign in to manage account security.");
+      }
+      const result = await database.query<{
+        user_id: string;
+        has_pin: boolean;
+        app_pin_verified_until: Date | string | null;
+      }>(
+        `SELECT account.id AS user_id,
+                account.app_pin_hash IS NOT NULL AS has_pin,
+                session.app_pin_verified_until
+         FROM app_sessions session
+         JOIN app_users account ON account.id = session.user_id
+         WHERE session.token_hash = $1
+           AND session.revoked_at IS NULL
+           AND session.expires_at > now()`,
+        [hashToken(sessionToken)],
       );
-      hasPin = result.rows[0]?.has_pin ?? false;
-    } else {
-      hasPin = inMemoryAppPinHashes.has(userId);
+      const row = result.rows[0];
+      if (!row) throw new ApiError(401, "UNAUTHENTICATED", "Sign in to manage account security.");
+      const verifiedUntil = row.app_pin_verified_until
+        ? new Date(row.app_pin_verified_until)
+        : null;
+      response.status(200).json({
+        userId: row.user_id,
+        hasPin: row.has_pin,
+        ...(verifiedUntil && verifiedUntil.getTime() > Date.now()
+          ? { expiresAt: verifiedUntil.toISOString() }
+          : {}),
+      });
+      return;
     }
-    response.status(200).json({ hasPin });
+
+    const userId = await authenticatedAccountUserId(request, database);
+    const verifiedUntil = sessionToken ? inMemoryAppPinVerifiedSessions.get(sessionToken) : undefined;
+    response.status(200).json({
+      userId,
+      hasPin: inMemoryAppPinHashes.has(userId),
+      ...(verifiedUntil && verifiedUntil > Date.now()
+        ? { expiresAt: new Date(verifiedUntil).toISOString() }
+        : {}),
+    });
   });
 
   router.post("/app-pin/verify", limiter, async (request, response) => {

@@ -1651,10 +1651,10 @@ export function App() {
     releaseStoryVideoPreload();
 
     const element = document.createElement("video");
-    element.preload = "auto";
+    element.preload = "metadata";
     element.muted = true;
     element.playsInline = true;
-    element.onloadeddata = () => {
+    element.onloadedmetadata = () => {
       element.preload = "none";
       element.pause();
     };
@@ -2177,6 +2177,13 @@ export function App() {
   // Registered Platform Members for user discovery, search & suggestions
   const [platformUsers, setPlatformUsers] = useState<PlatformUser[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const verifiedAppPinUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (verifiedAppPinUserIdRef.current === currentUserId) return;
+    verifiedAppPinUserIdRef.current = null;
+    setAppPinVerifiedUntil(0);
+    setUnlockedChatId(null);
+  }, [currentUserId]);
   const [storyPlaybackUrls, setStoryPlaybackUrls] = useState<Record<string, string>>({});
   const storySyncAccountRef = useRef<string | null>(null);
   const publishStorySlides = async (slides: StoryEditorSlide[], audience: StoryAudience) => {
@@ -2368,8 +2375,6 @@ export function App() {
         sl: remoteOwn?.sl ?? [],
       };
       setStoryPlaybackUrls(playbackUrls);
-      const firstVideo = result.stories.find((item) => Boolean(item.playbackUrl || item.story.video));
-      preloadStoryVideo(firstVideo?.playbackUrl ?? firstVideo?.story.video);
       setStories([
         ownStory,
         ...remoteStories.filter((story) => !story.me),
@@ -2384,7 +2389,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentUserId, isLoggedIn, preloadStoryVideo, showToast]);
+  }, [currentUserId, isLoggedIn, showToast]);
 
   const visibleStoryItems = stories.map((story, index) => ({ story, index }));
   const blockedPeerIdsRef = useRef(new Set<string>());
@@ -3464,7 +3469,7 @@ export function App() {
     };
   }, [activeTab, mobileChatOpen]);
   useEffect(() => {
-    if (currentChat.id === 0 || !isChatPaneVisible) return;
+    if (currentChat.id === 0 || isCurrentChatRestricted || !isChatPaneVisible) return;
     setChats((previous) => previous.map((chat) =>
       chat.id === currentChat.id && chat.u > 0 ? { ...chat, u: 0 } : chat
     ));
@@ -3480,7 +3485,7 @@ export function App() {
     if (unreadMessageIds.length === 0) return;
 
     sendReadReceipts(conversationId, unreadMessageIds);
-  }, [activeTab, isChatPaneVisible, isLoggedIn, currentUserId, currentChat.id, currentChat.conversationId, currentChat.msgs, currentChat.u, mobileChatOpen, sendReadReceipts]);
+  }, [activeTab, isChatPaneVisible, isLoggedIn, currentUserId, currentChat.id, currentChat.conversationId, currentChat.msgs, currentChat.u, isCurrentChatRestricted, mobileChatOpen, sendReadReceipts]);
   useEffect(() => {
     const conversationId = currentChat.conversationId;
     const isMobile = window.matchMedia("(max-width: 820px)").matches;
@@ -3489,6 +3494,7 @@ export function App() {
       !currentUserId ||
       isOffline ||
       activeTab !== "chats" ||
+      isCurrentChatRestricted ||
       !conversationId ||
       (isMobile && !mobileChatOpen) ||
       !isChatPaneVisible
@@ -3645,7 +3651,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, currentChat.id, currentChat.conversationId, currentChat.n, currentChat.nick, currentUserId, isChatPaneVisible, isLoggedIn, isOffline, mobileChatOpen, sendReadReceipts]);
+  }, [activeTab, currentChat.id, currentChat.conversationId, currentChat.n, currentChat.nick, currentUserId, isChatPaneVisible, isCurrentChatRestricted, isLoggedIn, isOffline, mobileChatOpen, sendReadReceipts]);
   useEffect(() => {
     setIsTyping(typingConversationIds.has(String(currentChat.conversationId || currentChat.id)));
   }, [currentChat.id, currentChat.conversationId, typingConversationIds]);
@@ -5163,7 +5169,8 @@ export function App() {
         body: JSON.stringify({ pin }),
       });
       if (response.ok) {
-        setAppPinVerifiedUntil(Date.now() + 5 * 60_000);
+        verifiedAppPinUserIdRef.current = currentUserId;
+        setAppPinVerifiedUntil(Date.now() + 5 * 60_000 - 5_000);
         return true;
       }
       const result = await response.json() as { error?: { message?: string } };
@@ -8626,6 +8633,15 @@ export function App() {
             <button
               className="btn pri"
               onClick={() => {
+                if (
+                  currentUserId &&
+                  verifiedAppPinUserIdRef.current === currentUserId &&
+                  appPinVerifiedUntil > Date.now()
+                ) {
+                  setUnlockedChatId(currentChat.id);
+                  showToast("Chat unlocked");
+                  return;
+                }
                 setChatLockModal({ chatId: currentChat.id, chatName: currentChat.nick || currentChat.n });
                 setChatLockPin("");
                 setChatLockError(null);
@@ -14238,6 +14254,7 @@ export function App() {
                       <video
                         ref={storyVideoRef}
                         src={videoSource}
+                        preload="auto"
                         autoPlay
                         playsInline
                         muted={storyMuted}

@@ -43,6 +43,7 @@ import { createCompressedProfileAvatar } from "./services/avatarImage.js";
 import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
 import { isRemoteReaction } from "./services/reactions.js";
+import { updateConversationForIncomingMessage } from "./services/conversationMessages.js";
 import type { AvatarConfig } from "./services/avatarConfig.js";
 import type {
   CallParticipant,
@@ -1918,7 +1919,7 @@ export function App() {
   };
 
   // Send Direct Story Reply: Lands in Realtime Story Activity sheet AND Direct Chat
-  const handleSendStoryReply = (authorName: string, text: string) => {
+  const handleSendStoryReply = async (authorName: string, text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !activeStoryViewer) return;
 
@@ -1927,7 +1928,6 @@ export function App() {
 
     soundFx.playSent();
     triggerHaptic(20);
-    showToast(`Reply sent to ${authorName}`);
     setStoryReplyInput("");
 
     // 1. Send realtime story reaction/reply so it shows in the author's Story Activity sheet
@@ -1945,70 +1945,114 @@ export function App() {
       slideId: currentSlide?.id,
     });
 
-    // 2. Also send as a Direct Message (Chat Message) in Chats view with story reference
-    const sentAt = new Date().toISOString();
-    const replyMsg: ChatMessage = {
-      id: "msg_" + Date.now(),
-      type: "me",
-      text: trimmed,
-      time: getNow(),
-      status: "sent",
-      replyTo: currentSlide?.t ? `Story: "${currentSlide.t}"` : "Story Photo",
-      image: currentSlide?.img,
-    };
-
-    setChats((prev) => {
-      let matched = false;
-      const updated = prev.map((c) => {
-        if (
-          c.n.toLowerCase() === authorName.toLowerCase() ||
-          (c.nick && c.nick.toLowerCase() === authorName.toLowerCase())
-        ) {
-          matched = true;
-          return {
-            ...c,
-            last: `You: ${trimmed}`,
-            t: formatConversationTimestamp(sentAt, new Date(lastSeenClock)),
-            lastMessageAt: sentAt,
-            msgs: [...c.msgs, replyMsg],
+    const peerUserId = currentStoryUser?.userId;
+    if (!peerUserId) {
+      showToast("Reply sent to Story Activity. This account is not linked to a chat.");
+    } else {
+      try {
+        const existingChat = chatsRef.current.find((chat) =>
+          chat.peerUserId === peerUserId && chat.conversationId
+        );
+        let conversationId = existingChat?.conversationId;
+        if (!conversationId) {
+          const createResponse = await fetch("/api/conversations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: currentStoryUser?.n || authorName,
+              type: "direct",
+              peerUserId,
+            }),
+          });
+          const createResult = await createResponse.json() as {
+            conversation?: { id?: string };
+            error?: { message?: string };
+            message?: string;
           };
+          if (!createResponse.ok || !createResult.conversation?.id) {
+            throw new Error(createResult.error?.message || createResult.message || "Could not open this conversation.");
+          }
+          conversationId = createResult.conversation.id;
         }
-        return c;
-      });
 
-      if (!matched) {
-        const newChat: ChatItem = {
-          id: Date.now(),
-          n: authorName,
-          c: GRADIENTS[prev.length % 4] || GRADIENTS[0]!,
-          i: authorName[0]!.toUpperCase(),
-          on: 1,
-          last: `You: ${trimmed}`,
-          t: formatConversationTimestamp(sentAt, new Date(lastSeenClock)),
-          lastMessageAt: sentAt,
-          u: 0,
-          type: "dm",
-          stat: "Online",
-          pin: "No pinned messages",
-          msgs: [replyMsg],
+        const messageId = createUuid();
+        const saveResponse = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: messageId,
+            text: trimmed,
+            idempotencyKey: messageId,
+          }),
+        });
+        const saveResult = await saveResponse.json() as {
+          message?: { id?: string; createdAt?: string };
+          error?: { message?: string };
         };
-        return [newChat, ...updated];
-      }
-      return updated;
-    });
+        if (!saveResponse.ok || !saveResult.message?.id) {
+          throw new Error(saveResult.error?.message || "Could not save this story reply to chat.");
+        }
 
-    // Broadcast chat:message to author
-    realtime.send("chat:message", {
-      id: replyMsg.id,
-      conversationId: String(Date.now()),
-      targetChatName: authorName,
-      sender: userProfile.name,
-      senderName: userProfile.name,
-      text: trimmed,
-      time: replyMsg.time,
-      replyTo: replyMsg.replyTo,
-      image: replyMsg.image,
-    });
+        const sentAt = saveResult.message.createdAt || new Date().toISOString();
+        const replyMsg: ChatMessage = {
+          id: saveResult.message.id,
+          type: "me",
+          text: trimmed,
+          time: getNow(),
+          status: "sent",
+          replyTo: currentSlide?.t ? `Story: "${currentSlide.t}"` : "Story Photo",
+        };
+        setChats((previous) => {
+          const index = previous.findIndex((chat) => chat.conversationId === conversationId);
+          const base = index >= 0 ? previous[index]! : {
+            id: Date.now(),
+            conversationId,
+            peerUserId,
+            peerUsername: currentStoryUser?.username,
+            n: currentStoryUser?.n || authorName,
+            c: GRADIENTS[previous.length % GRADIENTS.length]!,
+            i: (currentStoryUser?.n || authorName)[0]?.toUpperCase() || "C",
+            avatar: currentStoryUser?.avatar,
+            on: 0,
+            last: "",
+            t: "",
+            u: 0,
+            type: "dm" as const,
+            stat: "Offline",
+            pin: "",
+            msgs: [],
+          };
+          const updated: ChatItem = {
+            ...base,
+            conversationId,
+            peerUserId,
+            last: `You: ${trimmed}`,
+            t: formatConversationTimestamp(sentAt, new Date()),
+            lastMessageAt: sentAt,
+            msgs: base.msgs.some((message) => message.id === replyMsg.id)
+              ? base.msgs
+              : [...base.msgs, replyMsg],
+          };
+          return [updated, ...previous.filter((_, chatIndex) => chatIndex !== index)];
+        });
+        realtime.send("chat:message", {
+          id: replyMsg.id,
+          conversationId,
+          conversationType: "direct",
+          senderId: currentUserId,
+          sender: userProfile.name,
+          senderName: userProfile.name,
+          senderUsername: userProfile.user.replace(/^@/, ""),
+          senderAvatar: userProfile.avatar || userProfile.name[0],
+          text: trimmed,
+          time: replyMsg.time,
+          replyTo: replyMsg.replyTo,
+        }, conversationId);
+        showToast(`Reply sent to ${authorName}`);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Could not send this story reply to chat.");
+      }
+    }
 
     // 3. Also update local stories if author is logged in on same browser
     setStories((prev) =>
@@ -2802,6 +2846,8 @@ export function App() {
             const local = conversation.peerUserId ? localByPeer.get(conversation.peerUserId) : undefined;
             const name = conversation.name || conversation.peerName || "Conversation";
             const lastMessage = conversation.lastMessage;
+            const isGroupConversation =
+              conversation.type === "group" || conversation.type === "community-channel";
             return {
               id: local?.id ?? (Date.now() + index),
               conversationId: conversation.id,
@@ -2824,12 +2870,12 @@ export function App() {
               u: conversation.unreadCount || 0,
               type: conversation.isLocked || conversation.type === "locked"
                 ? "locked"
-                : conversation.type === "group" ? "group" : "dm",
-              unlockedType: conversation.type === "group" ? "group" : "dm",
+                : isGroupConversation ? "group" : "dm",
+              unlockedType: isGroupConversation ? "group" : "dm",
               mute: conversation.isMuted ?? local?.mute,
               muteUntil: conversation.mutedUntil ?? local?.muteUntil,
               accentColorId: conversation.accentColorId ?? local?.accentColorId,
-              stat: conversation.type === "group"
+              stat: isGroupConversation
                 ? formatGroupOnlineCount(getOnlineGroupMemberCount(conversation.members, onlineUsersSet))
                 : local?.stat ?? "Offline",
               lastSeen: conversation.lastSeen || local?.lastSeen,
@@ -3571,9 +3617,19 @@ export function App() {
     setIsTyping(typingConversationIds.has(String(currentChat.conversationId || currentChat.id)));
   }, [currentChat.id, currentChat.conversationId, typingConversationIds]);
   const chatsRef = useRef(chats);
+  const realtimeMessagesByConversationRef = useRef(new Map<string, Map<string, ChatMessage>>());
+  const realtimeMessageIdentityRef = useRef(currentUserId);
+  const realtimeConversationSubscriptionsRef = useRef(new Map<string, () => void>());
+  const realtimeSubscriptionIdentityRef = useRef(currentUserId);
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
+  useEffect(() => {
+    if (realtimeMessageIdentityRef.current !== currentUserId) {
+      realtimeMessageIdentityRef.current = currentUserId;
+      realtimeMessagesByConversationRef.current.clear();
+    }
+  }, [currentUserId]);
 
   // Connect to Realtime Gateway when logged in
   useEffect(() => {
@@ -3588,13 +3644,69 @@ export function App() {
     }
   }, [isLoggedIn, userProfile.avatar, userProfile.name, userProfile.user, currentUserId]);
 
+  useEffect(() => {
+    if (!isLoggedIn) {
+      realtime.disconnect();
+      realtimeMessagesByConversationRef.current.clear();
+    }
+  }, [isLoggedIn]);
+
+  const conversationSubscriptionKey = [...new Set(
+    chats.map((chat) => chat.conversationId).filter((id): id is string => Boolean(id)),
+  )].sort().join("\u0000");
+  useEffect(() => {
+    if (realtimeSubscriptionIdentityRef.current !== currentUserId) {
+      realtimeSubscriptionIdentityRef.current = currentUserId;
+      realtimeConversationSubscriptionsRef.current.forEach((leave) => leave());
+      realtimeConversationSubscriptionsRef.current.clear();
+    }
+    if (!isLoggedIn) {
+      realtimeConversationSubscriptionsRef.current.forEach((leave) => leave());
+      realtimeConversationSubscriptionsRef.current.clear();
+      realtimeMessagesByConversationRef.current.clear();
+      return;
+    }
+    const activeConversationIds = new Set(
+      conversationSubscriptionKey ? conversationSubscriptionKey.split("\u0000") : [],
+    );
+    for (const [conversationId, leave] of realtimeConversationSubscriptionsRef.current) {
+      if (!activeConversationIds.has(conversationId)) {
+        leave();
+        realtimeConversationSubscriptionsRef.current.delete(conversationId);
+      }
+    }
+    for (const conversationId of realtimeMessagesByConversationRef.current.keys()) {
+      if (!activeConversationIds.has(conversationId)) {
+        realtimeMessagesByConversationRef.current.delete(conversationId);
+      }
+    }
+    for (const conversationId of activeConversationIds) {
+      if (!realtimeConversationSubscriptionsRef.current.has(conversationId)) {
+        realtimeConversationSubscriptionsRef.current.set(
+          conversationId,
+          realtime.subscribeConversation(conversationId),
+        );
+      }
+    }
+  }, [isLoggedIn, currentUserId, conversationSubscriptionKey]);
+  useEffect(() => () => {
+    realtimeConversationSubscriptionsRef.current.forEach((leave) => leave());
+    realtimeConversationSubscriptionsRef.current.clear();
+  }, []);
+
   // Realtime Subscriptions (Chat, Typing, Reactions, Calls, Presence, Stories, Workspace)
   useEffect(() => {
     if (!isLoggedIn) return;
 
     // 1. Realtime Chat Messages
     const unsubMsg = realtime.subscribe("chat:message", (msg: any) => {
-      if (!msg) return;
+      if (
+        !msg ||
+        typeof msg.id !== "string" ||
+        typeof msg.conversationId !== "string" ||
+        !msg.conversationId ||
+        (msg.conversationType !== "direct" && msg.conversationType !== "group")
+      ) return;
       const myUsername = userProfile.user.replace(/^@/, "").toLowerCase();
       if (
         (currentUserId && msg.senderId === currentUserId) ||
@@ -3604,18 +3716,31 @@ export function App() {
       const senderUsername = typeof msg.senderUsername === "string"
         ? msg.senderUsername.replace(/^@/, "").toLowerCase()
         : "";
-      const blockedConversation = chatsRef.current.some((chat) => Boolean(chat.blocked) && (
-        (msg.conversationId && chat.conversationId === String(msg.conversationId)) ||
-        (senderId && chat.peerUserId === senderId) ||
-        (senderUsername && chat.peerUsername?.replace(/^@/, "").toLowerCase() === senderUsername)
-      ));
-      if ((senderId && blockedPeerIdsRef.current.has(senderId)) || blockedConversation) return;
+      const incomingConversationId = msg.conversationId;
+      const incomingChat = chatsRef.current.find((chat) =>
+        chat.conversationId === incomingConversationId
+      );
+      if (!incomingChat) return;
+      const incomingType = incomingChat.type === "group" ||
+        (incomingChat.type === "locked" && incomingChat.unlockedType === "group")
+        ? "group"
+        : "direct";
+      if (
+        incomingType !== msg.conversationType ||
+        incomingChat.blocked ||
+        (senderId && blockedPeerIdsRef.current.has(senderId))
+      ) return;
+      const messagesById = realtimeMessagesByConversationRef.current.get(incomingConversationId) ??
+        new Map<string, ChatMessage>();
+      if (messagesById.has(msg.id) || incomingChat.msgs.some((message) => message.id === msg.id)) return;
 
-      const chatTarget = msg.senderName || msg.sender || msg.senderUsername || "Friend";
+      const text = typeof msg.text === "string"
+        ? msg.text
+        : msg.image ? "📷 Photo" : msg.doc ? "📄 Document" : msg.audioUrl ? "🎤 Voice note" : "Message";
       const newMsg: ChatMessage = {
-        id: msg.id || "msg_" + Date.now(),
+        id: msg.id,
         type: msg.pollData ? "poll" : "in",
-        text: msg.text || (msg.image ? "📷 Photo" : msg.doc ? "📄 Document" : msg.audioUrl ? "🎤 Voice note" : "Message"),
+        text,
         time: msg.time || getNow(),
         image: msg.image,
         imageName: msg.imageName,
@@ -3631,74 +3756,38 @@ export function App() {
       const receivedAt = typeof msg.createdAt === "string" && !Number.isNaN(Date.parse(msg.createdAt))
         ? msg.createdAt
         : new Date().toISOString();
-
-      const incomingConversationId = String(msg.conversationId || "");
-      const incomingChat = chatsRef.current.find((chat) =>
-        (incomingConversationId && chat.conversationId === incomingConversationId) ||
-        (senderId && chat.peerUserId === senderId)
-      );
-      if (!incomingChat || !isChatMuted(incomingChat)) {
+      if (!isChatMuted(incomingChat)) {
         soundFx.playReceived();
         triggerHaptic(25);
       }
+      messagesById.set(msg.id, newMsg);
+      if (messagesById.size > 500) {
+        const recentMessages = [...messagesById.entries()].slice(-250);
+        messagesById.clear();
+        recentMessages.forEach(([id, message]) => messagesById.set(id, message));
+      }
+      realtimeMessagesByConversationRef.current.set(incomingConversationId, messagesById);
+      const isCurrentConversation = isChatPaneVisibleRef.current &&
+        currentChatRef.current?.conversationId === incomingConversationId;
+      setChats((previous) => updateConversationForIncomingMessage(
+        previous,
+        {
+          id: msg.id,
+          conversationId: incomingConversationId,
+          conversationType: msg.conversationType,
+          text,
+        },
+        newMsg,
+        {
+          currentConversationId: currentChatRef.current?.conversationId,
+          isVisible: isCurrentConversation,
+          unreadIncrement: isChatMuted(incomingChat) ? 0 : 1,
+          timestamp: receivedAt,
+          timestampLabel: formatConversationTimestamp(receivedAt, new Date()),
+        },
+      ));
 
-      setChats((prev) => {
-        let matched = false;
-        const isChatVisible = isChatPaneVisibleRef.current;
-        const matchesIncomingChat = (chat: ChatItem) => Boolean(
-          (msg.conversationId && chat.conversationId === String(msg.conversationId)) ||
-          (msg.senderId && chat.peerUserId === String(msg.senderId)) ||
-          (msg.senderUsername &&
-            chat.peerUsername?.replace(/^@/, "").toLowerCase() ===
-              String(msg.senderUsername).replace(/^@/, "").toLowerCase())
-        );
-        const next = prev.map((c) => {
-          if (matchesIncomingChat(c)) {
-            matched = true;
-            const isCurrent = isChatVisible && currentChatRef.current?.id === c.id;
-            return {
-              ...c,
-              last: newMsg.text,
-              t: formatConversationTimestamp(receivedAt, new Date(lastSeenClock)),
-              lastMessageAt: receivedAt,
-              u: isCurrent ? 0 : (c.u || 0) + (isChatMuted(c) ? 0 : 1),
-              msgs: [...c.msgs, newMsg],
-            };
-          }
-          return c;
-        });
-
-        if (!matched) {
-          const newChat: ChatItem = {
-            id: Date.now(),
-            conversationId: msg.conversationId,
-            peerUserId: msg.senderId,
-            peerUsername: msg.senderUsername,
-            n: chatTarget,
-            c: GRADIENTS[prev.length % 4] || GRADIENTS[0]!,
-            i: chatTarget[0]!.toUpperCase(),
-            on: 1,
-            last: newMsg.text,
-            t: formatConversationTimestamp(receivedAt, new Date(lastSeenClock)),
-            lastMessageAt: receivedAt,
-            u: 1,
-            type: "dm",
-            stat: "Online",
-            pin: "No pinned messages",
-            msgs: [newMsg],
-          };
-          return [newChat, ...next];
-        }
-        const updatedChatIndex = next.findIndex(matchesIncomingChat);
-        if (updatedChatIndex <= 0) return next;
-        return [
-          next[updatedChatIndex]!,
-          ...next.slice(0, updatedChatIndex),
-          ...next.slice(updatedChatIndex + 1),
-        ];
-      });
-
-      realtime.sendStatus(newMsg.id, String(msg.conversationId || chatTarget), "delivered");
+      realtime.sendStatus(newMsg.id, incomingConversationId, "delivered");
     });
 
     const unsubEdit = realtime.subscribe("chat:edit", (payload: any) => {
@@ -5811,6 +5900,10 @@ export function App() {
     realtime.send("chat:message", {
       id: newMsg.id,
       conversationId,
+      conversationType: currentChat.type === "group" ||
+        (currentChat.type === "locked" && currentChat.unlockedType === "group")
+        ? "group"
+        : "direct",
       targetUserId: peerUserId,
       targetUsername: peerUsername,
       senderId: currentUserId || userProfile.user.replace(/^@/, "").toLowerCase(),
@@ -6511,9 +6604,17 @@ export function App() {
         msgs: [...chat.msgs, message],
       };
     }));
+    const callConversation = chatsRef.current.find((item) =>
+      item.conversationId === call.conversationId
+    );
+    const conversationType = callConversation?.type === "group" ||
+      (callConversation?.type === "locked" && callConversation.unlockedType === "group")
+      ? "group"
+      : "direct";
     realtime.send("chat:message", {
       id,
       conversationId: call.conversationId,
+      conversationType,
       senderId: currentUserId,
       sender: userProfile.name,
       senderName: userProfile.name,
@@ -7324,6 +7425,7 @@ export function App() {
       realtime.send("chat:message", {
         id,
         conversationId,
+        conversationType: "direct",
         targetUserId: user.id,
         targetUsername: user.username,
         senderId: currentUserId || userProfile.user.replace(/^@/, "").toLowerCase(),

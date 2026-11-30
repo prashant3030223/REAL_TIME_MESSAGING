@@ -9,6 +9,7 @@ import {
 export type ScheduledMessagePayload = {
   id: string;
   conversationId: string;
+  conversationType: "direct" | "group";
   senderId: string;
   senderName: string;
   senderAvatar: string;
@@ -145,6 +146,7 @@ export async function processDueScheduledMessages(
         ...message.metadata,
         id: message.id,
         conversationId: message.conversation_id,
+        conversationType: message.conversation_type === "direct" ? "direct" : "group",
         senderId: message.sender_id,
         senderName: message.sender_name,
         senderAvatar: message.sender_avatar ?? "",

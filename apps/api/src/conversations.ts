@@ -387,11 +387,14 @@ export function createConversationsRouter(
           const timestamp = createdAt.toISOString();
           const timerHours = inMemoryConversations.find((conversation) => conversation.id === conversationId)
             ?.disappearingTimerHours ?? 0;
+          const conversationType = inMemoryConversations.find((conversation) => conversation.id === conversationId)
+            ?.type === "direct" ? "direct" : "group";
           const expiresAt = timerHours > 0
             ? new Date(createdAt.getTime() + timerHours * 60 * 60 * 1000).toISOString()
             : undefined;
           const delivered: ScheduledMessagePayload = {
             ...message,
+            conversationType,
             timestamp,
             status: "sent",
             ...(expiresAt ? { expiresAt } : {}),

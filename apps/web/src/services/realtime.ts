@@ -4,6 +4,11 @@ type RealtimeEventType =
   | "connection:ack"
   | "presence:update"
   | "chat:message"
+  | "conversation:subscribe"
+  | "conversation:unsubscribe"
+  | "conversation:subscribed"
+  | "conversation:unsubscribed"
+  | "conversation:subscribe:rejected"
   | "chat:error"
   | "chat:sent"
   | "chat:delivered"
@@ -81,6 +86,7 @@ class RealtimeClient {
   private queuedPayloads: string[] = [];
   private tabId = Math.random().toString(36).slice(2, 9);
   private seenEventIds = new Set<string>();
+  private conversationSubscriptions = new Map<string, number>();
 
   constructor() {
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
@@ -100,8 +106,21 @@ class RealtimeClient {
               this.seenEventIds.add(event.data.eventId);
               this.pruneSeenEvents();
             }
+            if (
+              event.data.type === "chat:message" &&
+              (typeof event.data.conversationId !== "string" ||
+                (event.data.conversationType !== "direct" && event.data.conversationType !== "group"))
+            ) return;
             const payload = event.data.payload && typeof event.data.payload === "object"
-              ? { ...event.data.payload, conversationId: event.data.payload.conversationId ?? event.data.conversationId }
+              ? {
+                  ...event.data.payload,
+                  conversationId: event.data.type === "chat:message"
+                    ? event.data.conversationId
+                    : event.data.payload.conversationId ?? event.data.conversationId,
+                  ...(event.data.type === "chat:message"
+                    ? { conversationType: event.data.conversationType }
+                    : {}),
+                }
               : (event.data.payload ?? event.data);
             this.emit(event.data.type, payload);
           }
@@ -125,6 +144,7 @@ class RealtimeClient {
       this.currentUser = user;
       if (identityChanged) {
         this.queuedPayloads = [];
+        this.conversationSubscriptions.clear();
         this.closeSocket(false);
       }
     }
@@ -167,6 +187,16 @@ class RealtimeClient {
           });
         }
 
+        for (const conversationId of this.conversationSubscriptions.keys()) {
+          this.send(
+            "conversation:subscribe",
+            { conversationId },
+            conversationId,
+            undefined,
+            false,
+          );
+        }
+
         // Flush offline queued payloads
         while (this.queuedPayloads.length > 0) {
           const item = this.queuedPayloads.shift();
@@ -186,8 +216,21 @@ class RealtimeClient {
               this.seenEventIds.add(data.eventId);
               this.pruneSeenEvents();
             }
+            if (
+              data.type === "chat:message" &&
+              (typeof data.conversationId !== "string" ||
+                (data.conversationType !== "direct" && data.conversationType !== "group"))
+            ) return;
             const payload = data.payload && typeof data.payload === "object"
-              ? { ...data.payload, conversationId: data.payload.conversationId ?? data.conversationId }
+              ? {
+                  ...data.payload,
+                  conversationId: data.type === "chat:message"
+                    ? data.conversationId
+                    : data.payload.conversationId ?? data.conversationId,
+                  ...(data.type === "chat:message"
+                    ? { conversationType: data.conversationType }
+                    : {}),
+                }
               : (data.payload ?? data);
             this.emit(data.type, payload);
           }
@@ -252,6 +295,7 @@ class RealtimeClient {
       this.reconnectTimer = null;
     }
     this.queuedPayloads = [];
+    this.conversationSubscriptions.clear();
     this.currentUser = null;
     this.isConnected = false;
     this.rejectConnectionWaiters(new Error("Realtime connection was closed."));
@@ -293,6 +337,41 @@ class RealtimeClient {
     };
   }
 
+  public subscribeConversation(conversationId: string): () => void {
+    const id = conversationId.trim();
+    if (!id) return () => {};
+    const subscriptionCount = this.conversationSubscriptions.get(id) ?? 0;
+    this.conversationSubscriptions.set(id, subscriptionCount + 1);
+    if (subscriptionCount === 0) {
+      this.send(
+        "conversation:subscribe",
+        { conversationId: id },
+        id,
+        undefined,
+        false,
+      );
+    }
+
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      const currentCount = this.conversationSubscriptions.get(id) ?? 0;
+      if (currentCount > 1) {
+        this.conversationSubscriptions.set(id, currentCount - 1);
+        return;
+      }
+      this.conversationSubscriptions.delete(id);
+      this.send(
+        "conversation:unsubscribe",
+        { conversationId: id },
+        id,
+        undefined,
+        false,
+      );
+    };
+  }
+
   private emit(type: string, payload: any) {
     const handlers = this.listeners.get(type);
     if (handlers) {
@@ -313,6 +392,24 @@ class RealtimeClient {
     callId?: string,
     queueWhenDisconnected = true,
   ): boolean {
+    if (type === "chat:message") {
+      const resolvedConversationId = conversationId ?? payload?.conversationId;
+      const conversationType = payload?.conversationType;
+      if (
+        typeof resolvedConversationId !== "string" ||
+        !resolvedConversationId ||
+        (conversationType !== "direct" && conversationType !== "group")
+      ) {
+        console.error("Realtime chat messages require a conversationId and conversationType.");
+        return false;
+      }
+      conversationId = resolvedConversationId;
+      payload = {
+        ...payload,
+        conversationId,
+        conversationType,
+      };
+    }
     const eventId = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     this.seenEventIds.add(eventId);
     this.pruneSeenEvents();
@@ -322,6 +419,7 @@ class RealtimeClient {
       payload,
       senderId: this.currentUser?.id,
       conversationId,
+      ...(type === "chat:message" ? { conversationType: payload.conversationType } : {}),
       callId,
       eventId,
       tabId: this.tabId,
@@ -360,8 +458,8 @@ class RealtimeClient {
 
   // --- Realtime API methods ---
 
-  public sendMessage(conversationId: string, message: Message) {
-    this.send("chat:message", message, conversationId);
+  public sendMessage(conversationId: string, conversationType: "direct" | "group", message: Message) {
+    this.send("chat:message", { ...message, conversationType }, conversationId);
   }
 
   public sendTyping(conversationId: string, isTyping: boolean) {

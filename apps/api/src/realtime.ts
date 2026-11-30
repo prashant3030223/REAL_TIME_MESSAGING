@@ -32,6 +32,7 @@ export type RealtimeClient = {
   phone?: string;
   sessionToken?: string;
   currentRoom?: string;
+  subscribedConversationIds: Set<string>;
 };
 
 export type RealtimeMessage = {
@@ -40,6 +41,7 @@ export type RealtimeMessage = {
   senderId?: string;
   targetId?: string;
   conversationId?: string;
+  conversationType?: "direct" | "group";
   callId?: string;
   timestamp?: number;
 };
@@ -606,10 +608,37 @@ export function createRealtimeGateway(
     hasBotMember: boolean;
   }> {
     if (!database) {
-      broadcast(message, senderClientId);
+      const conversationType = message.conversationType ?? message.payload?.conversationType;
+      if (
+        message.type === "chat:message" &&
+        conversationType !== "direct" &&
+        conversationType !== "group"
+      ) {
+        return { isMember: false, recipientDeliveredCount: 0, deliveredUserIds: [], hasBotMember: false };
+      }
+      const outgoingMessage = message.type === "chat:message"
+        ? {
+            ...message,
+            conversationId,
+            conversationType,
+            payload: { ...message.payload, conversationId, conversationType },
+          }
+        : message;
+      const raw = JSON.stringify(outgoingMessage);
+      let recipientDeliveredCount = 0;
+      for (const [clientId, client] of clients.entries()) {
+        if (
+          clientId !== senderClientId &&
+          client.ws.readyState === WebSocket.OPEN &&
+          (message.type !== "chat:message" || client.subscribedConversationIds.has(conversationId))
+        ) {
+          client.ws.send(raw);
+          recipientDeliveredCount++;
+        }
+      }
       return {
         isMember: true,
-        recipientDeliveredCount: clients.size > 1 ? 1 : 0,
+        recipientDeliveredCount,
         deliveredUserIds: [],
         hasBotMember: false,
       };
@@ -633,7 +662,16 @@ export function createRealtimeGateway(
     }
     const memberIds = new Set(membership.rows.map((member) => member.user_id));
 
-    const raw = JSON.stringify(message);
+    const conversationType = membership.rows[0]?.type === "direct" ? "direct" : "group";
+    const normalizedMessage: RealtimeMessage = message.type === "chat:message"
+      ? {
+          ...message,
+          conversationId,
+          conversationType,
+          payload: { ...message.payload, conversationId, conversationType },
+        }
+      : message;
+    const raw = JSON.stringify(normalizedMessage);
     let recipientDeliveredCount = 0;
     const deliveredUserIds = new Set<string>();
     for (const [clientId, client] of clients.entries()) {
@@ -641,6 +679,7 @@ export function createRealtimeGateway(
         clientId !== senderClientId &&
         client.userId &&
         memberIds.has(client.userId) &&
+        (message.type !== "chat:message" || client.subscribedConversationIds.has(conversationId)) &&
         client.ws.readyState === WebSocket.OPEN
       ) {
           const recipientMembership = membership.rows.find((member) => member.user_id === client.userId);
@@ -652,23 +691,23 @@ export function createRealtimeGateway(
         deliveredUserIds.add(client.userId);
         const outgoingMessage = client.userId === selfEchoUserId
           ? {
-              ...message,
-              payload: { ...message.payload, isSelfEcho: true },
+              ...normalizedMessage,
+              payload: { ...normalizedMessage.payload, isSelfEcho: true },
             }
-          : message;
-        client.ws.send(outgoingMessage === message ? raw : JSON.stringify(outgoingMessage));
+          : normalizedMessage;
+        client.ws.send(outgoingMessage === normalizedMessage ? raw : JSON.stringify(outgoingMessage));
       }
     }
     return { isMember: true, recipientDeliveredCount, deliveredUserIds: [...deliveredUserIds], hasBotMember: false };
   }
 
-  async function isPersistedGroupMessage(
+  async function getPersistedMessageConversationType(
     conversationId: string,
     messageId: string,
     senderId: string,
     text: unknown,
-  ): Promise<boolean> {
-    if (!database) return true;
+  ): Promise<"direct" | "group" | null> {
+    if (!database || typeof text !== "string") return null;
     const result = await database.query<{
       type: string;
       role: string | null;
@@ -687,10 +726,13 @@ export function createRealtimeGateway(
       [conversationId, senderId, messageId],
     );
     const row = result.rows[0];
-    if (row?.type !== "group") return true;
-    return row.role !== null &&
-      row.message_sender_id === senderId &&
-      row.message_text === text;
+    if (
+      !row ||
+      row.role === null ||
+      row.message_sender_id !== senderId ||
+      row.message_text !== text
+    ) return null;
+    return row.type === "direct" ? "direct" : row.type === "group" || row.type === "channel" ? "group" : null;
   }
 
   async function broadcastReadReceipt(
@@ -714,7 +756,8 @@ export function createRealtimeGateway(
     const realtimeMessage: RealtimeMessage = {
       type: "chat:message",
       conversationId: message.conversationId,
-      payload: message,
+      conversationType: message.conversationType,
+      payload: { ...message, conversationType: message.conversationType },
     };
     if (database) {
       await broadcastToConversation(
@@ -755,7 +798,12 @@ export function createRealtimeGateway(
         }
       }
     } else {
-      broadcast(realtimeMessage);
+      await broadcastToConversation(
+        realtimeMessage,
+        message.conversationId,
+        message.senderId,
+        "",
+      );
     }
   }
 
@@ -844,6 +892,7 @@ export function createRealtimeGateway(
       id: clientId,
       ws,
       isAlive: true,
+      subscribedConversationIds: new Set(),
       ...(sessionToken ? { sessionToken } : {}),
     };
     clients.set(clientId, client);
@@ -961,6 +1010,63 @@ export function createRealtimeGateway(
             break;
           }
 
+          case "conversation:subscribe": {
+            const conversationId = typeof msg.conversationId === "string"
+              ? msg.conversationId
+              : typeof msg.payload?.conversationId === "string"
+                ? msg.payload.conversationId
+                : "";
+            if (!conversationId) break;
+            if (database) {
+              if (!client.userId || !/^[0-9a-f-]{36}$/i.test(conversationId)) {
+                ws.send(JSON.stringify({
+                  type: "conversation:subscribe:rejected",
+                  conversationId,
+                  payload: { conversationId, reason: "CONVERSATION_NOT_FOUND" },
+                }));
+                break;
+              }
+              const membership = await database.query(
+                `SELECT 1
+                 FROM app_conversation_members
+                 WHERE conversation_id = $1 AND user_id = $2`,
+                [conversationId, client.userId],
+              );
+              if (membership.rows.length === 0) {
+                ws.send(JSON.stringify({
+                  type: "conversation:subscribe:rejected",
+                  conversationId,
+                  payload: { conversationId, reason: "CONVERSATION_NOT_FOUND" },
+                }));
+                break;
+              }
+            }
+            client.subscribedConversationIds.add(conversationId);
+            ws.send(JSON.stringify({
+              type: "conversation:subscribed",
+              conversationId,
+              payload: { conversationId },
+            }));
+            break;
+          }
+
+          case "conversation:unsubscribe": {
+            const conversationId = typeof msg.conversationId === "string"
+              ? msg.conversationId
+              : typeof msg.payload?.conversationId === "string"
+                ? msg.payload.conversationId
+                : "";
+            if (conversationId) {
+              client.subscribedConversationIds.delete(conversationId);
+              ws.send(JSON.stringify({
+                type: "conversation:unsubscribed",
+                conversationId,
+                payload: { conversationId },
+              }));
+            }
+            break;
+          }
+
           case "chat:typing": {
             if (database && msg.conversationId && client.userId) {
               msg.payload = {
@@ -1013,197 +1119,192 @@ export function createRealtimeGateway(
               };
             }
             if (database) {
-              const conversationId = msg.conversationId;
+              const conversationId = typeof msg.conversationId === "string"
+                ? msg.conversationId
+                : typeof msg.payload?.conversationId === "string"
+                  ? msg.payload.conversationId
+                  : "";
               const messageId = msg.payload?.id;
               const isValidUuid = typeof messageId === "string" && /^[0-9a-f-]{36}$/i.test(messageId);
               const isValidConvUuid = typeof conversationId === "string" && /^[0-9a-f-]{36}$/i.test(conversationId);
 
-              if (isValidConvUuid && isValidUuid && client.userId) {
-                if (!await isPersistedGroupMessage(conversationId, messageId, client.userId, msg.payload?.text)) {
-                  ws.send(JSON.stringify({
-                    type: "chat:send_rejected",
-                    payload: {
-                      messageId,
-                      conversationId,
-                      reason: "Group messages must be saved before realtime delivery.",
-                    },
-                  }));
-                  break;
-                }
-                msg.payload = { ...msg.payload, senderId: client.userId };
-                const { isMember, recipientDeliveredCount, deliveredUserIds, hasBotMember } = await broadcastToConversation(
-                  msg,
-                  conversationId,
-                  client.userId,
-                  clientId,
-                );
-                if (isMember) {
-                  if (deliveredUserIds.length > 0) {
-                    await database.query(
-                      `UPDATE app_message_receipts
-                       SET delivered_at = COALESCE(delivered_at, now()),
-                           receipt_state = CASE WHEN receipt_state = 'read' THEN 'read' ELSE 'delivered' END
-                       WHERE message_id = $1 AND user_id = ANY($2::uuid[])`,
-                      [messageId, deliveredUserIds],
-                    );
-                    await database.query(
-                      `UPDATE app_messages
-                       SET status = CASE WHEN status = 'read' THEN 'read' ELSE 'delivered' END
-                       WHERE id = $1 AND conversation_id = $2`,
-                      [messageId, conversationId],
-                    );
-                  }
-                  const recipientOnline = recipientDeliveredCount > 0 || hasBotMember;
-                  ws.send(JSON.stringify({
-                    type: recipientOnline ? "chat:delivered" : "chat:sent",
-                    payload: {
-                      messageId: msg.payload?.id,
-                      conversationId,
-                      status: recipientOnline ? "delivered" : "sent",
-                    },
-                  }));
-
-                  if (hasBotMember && msg.payload?.id) {
-                    setTimeout(async () => {
-                      try {
-                        if (database) {
-                          await database.query(
-                            "UPDATE app_messages SET status = 'read' WHERE id = $1 AND conversation_id = $2",
-                            [msg.payload.id, conversationId],
-                          );
-                        }
-                        ws.send(JSON.stringify({
-                          type: "chat:read",
-                          payload: {
-                            conversationId,
-                            messageIds: [msg.payload.id],
-                            status: "read",
-                          },
-                        }));
-                      } catch {}
-                    }, 250);
-                  }
-                  break;
-                }
-              }
-            }
-
-            if (database && client.userId) {
-              const targetUserId = msg.payload?.targetUserId;
-              const targetUsername = typeof msg.payload?.targetUsername === "string"
-                ? msg.payload.targetUsername.replace(/^@/, "").trim()
-                : "";
-              if (typeof targetUserId === "string" || targetUsername) {
-                const directConversation = await database.query<{ id: string }>(
-                  `SELECT conversation.id
-                   FROM app_conversations conversation
-                   JOIN app_conversation_members own
-                     ON own.conversation_id = conversation.id
-                    AND own.user_id = $1
-                   JOIN app_conversation_members peer
-                     ON peer.conversation_id = conversation.id
-                    AND peer.user_id <> $1
-                   JOIN app_users peer_user ON peer_user.id = peer.user_id
-                   WHERE conversation.type = 'direct'
-                     AND (
-                       ($2::uuid IS NOT NULL AND peer.user_id = $2::uuid)
-                       OR ($2::uuid IS NULL AND $3::text IS NOT NULL
-                           AND lower(peer_user.username) = lower($3::text))
-                     )
-                   ORDER BY conversation.updated_at DESC
-                   LIMIT 1`,
-                  [
-                    client.userId,
-                    typeof targetUserId === "string" && /^[0-9a-f-]{36}$/i.test(targetUserId) ? targetUserId : null,
-                    targetUsername || null,
-                  ],
-                );
-                const resolvedConversationId = directConversation.rows[0]?.id;
-                if (resolvedConversationId) {
-                  msg.conversationId = resolvedConversationId;
-                  msg.payload = { ...msg.payload, conversationId: resolvedConversationId };
-                  const result = await broadcastToConversation(
-                    msg,
-                    resolvedConversationId,
-                    client.userId,
-                    clientId,
-                  );
-                  if (result.isMember) {
-                    ws.send(JSON.stringify({
-                      type: result.recipientDeliveredCount > 0 ? "chat:delivered" : "chat:sent",
-                      payload: {
-                        messageId: msg.payload?.id,
-                        conversationId: resolvedConversationId,
-                        status: result.recipientDeliveredCount > 0 ? "delivered" : "sent",
-                      },
-                    }));
-                    break;
-                  }
-                }
-
+              if (!isValidConvUuid || !isValidUuid || !client.userId) {
                 ws.send(JSON.stringify({
-                  type: "chat:sent",
+                  type: "chat:send_rejected",
+                  conversationId,
+                  payload: { messageId, conversationId, reason: "A saved conversation message is required." },
+                }));
+                break;
+              }
+              const conversationType = await getPersistedMessageConversationType(
+                conversationId,
+                messageId,
+                client.userId,
+                msg.payload?.text,
+              );
+              if (!conversationType) {
+                ws.send(JSON.stringify({
+                  type: "chat:send_rejected",
+                  conversationId,
                   payload: {
-                    messageId: msg.payload?.id,
-                    conversationId: msg.conversationId,
-                    status: "sent",
+                    messageId,
+                    conversationId,
+                    reason: "The saved message does not belong to this conversation.",
                   },
                 }));
                 break;
               }
-            }
-
-            const targetUserId = msg.payload?.targetUserId;
-            const targetUsername = typeof msg.payload?.targetUsername === "string"
-              ? msg.payload.targetUsername.replace(/^@/, "").trim().toLowerCase()
-              : "";
-            const targetPhone = msg.payload?.targetPhone ? String(msg.payload.targetPhone).replace(/\D/g, "").slice(-10) : "";
-
-            let recipientOnline = false;
-            for (const [otherId, otherClient] of clients.entries()) {
-              if (otherId === clientId) continue;
-              const otherPhoneDigits = (otherClient.phone || "").replace(/\D/g, "").slice(-10);
-              const matchUser = targetUserId && otherClient.userId === targetUserId;
-              const matchUsername = targetUsername && otherClient.username?.toLowerCase() === targetUsername;
-              const matchPhone = targetPhone && otherPhoneDigits && otherPhoneDigits === targetPhone;
-
-              if (matchUser || matchUsername || matchPhone) {
-                recipientOnline = true;
-                if (otherClient.ws.readyState === WebSocket.OPEN) {
-                  try {
-                    otherClient.ws.send(JSON.stringify(msg));
-                  } catch {}
+              msg.conversationId = conversationId;
+              msg.conversationType = conversationType;
+              msg.payload = {
+                ...msg.payload,
+                conversationId,
+                conversationType,
+                senderId: client.userId,
+              };
+              const { isMember, recipientDeliveredCount, deliveredUserIds, hasBotMember } = await broadcastToConversation(
+                msg,
+                conversationId,
+                client.userId,
+                clientId,
+              );
+              if (isMember) {
+                if (deliveredUserIds.length > 0) {
+                  await database.query(
+                    `UPDATE app_message_receipts
+                     SET delivered_at = COALESCE(delivered_at, now()),
+                         receipt_state = CASE WHEN receipt_state = 'read' THEN 'read' ELSE 'delivered' END
+                     WHERE message_id = $1 AND user_id = ANY($2::uuid[])`,
+                    [messageId, deliveredUserIds],
+                  );
+                  await database.query(
+                    `UPDATE app_messages
+                     SET status = CASE WHEN status = 'read' THEN 'read' ELSE 'delivered' END
+                     WHERE id = $1 AND conversation_id = $2`,
+                    [messageId, conversationId],
+                  );
                 }
+                const recipientOnline = recipientDeliveredCount > 0 || hasBotMember;
+                ws.send(JSON.stringify({
+                  type: recipientOnline ? "chat:delivered" : "chat:sent",
+                  payload: {
+                    messageId: msg.payload?.id,
+                    conversationId,
+                    status: recipientOnline ? "delivered" : "sent",
+                  },
+                }));
+
+                if (hasBotMember && msg.payload?.id) {
+                  setTimeout(async () => {
+                    try {
+                      if (database) {
+                        await database.query(
+                          "UPDATE app_messages SET status = 'read' WHERE id = $1 AND conversation_id = $2",
+                          [msg.payload.id, conversationId],
+                        );
+                      }
+                      ws.send(JSON.stringify({
+                        type: "chat:read",
+                        payload: {
+                          conversationId,
+                          messageIds: [msg.payload.id],
+                          status: "read",
+                        },
+                      }));
+                    } catch {}
+                  }, 250);
+                }
+                break;
               }
-            }
-
-            // If it's a broadcast or group room
-            if (!database && !targetUserId && !targetUsername && !targetPhone) {
-              broadcast(msg, clientId);
-              recipientOnline = clients.size > 1;
-            }
-
-            // Report real delivery status back to sender
-            if (recipientOnline) {
               ws.send(JSON.stringify({
-                type: "chat:delivered",
+                type: "chat:send_rejected",
+                conversationId,
+                conversationType,
                 payload: {
-                  messageId: msg.payload?.id,
-                  conversationId: msg.conversationId,
-                  status: "delivered",
+                  messageId,
+                  conversationId,
+                  reason: "You cannot send messages to this conversation.",
                 },
               }));
-            } else {
+              break;
+            }
+
+            if (!database) {
+              const conversationId = typeof msg.conversationId === "string"
+                ? msg.conversationId
+                : typeof msg.payload?.conversationId === "string"
+                  ? msg.payload.conversationId
+                  : "";
+              const conversationType = msg.conversationType ?? msg.payload?.conversationType;
+              const messageId = msg.payload?.id;
+              if (
+                !conversationId ||
+                (conversationType !== "direct" && conversationType !== "group") ||
+                typeof messageId !== "string"
+              ) {
+                ws.send(JSON.stringify({
+                  type: "chat:send_rejected",
+                  payload: {
+                    messageId,
+                    conversationId: conversationId || undefined,
+                    reason: "Chat messages require a conversation ID, type, and message ID.",
+                  },
+                }));
+                break;
+              }
+              msg.conversationId = conversationId;
+              msg.conversationType = conversationType;
+              msg.payload = {
+                ...msg.payload,
+                conversationId,
+                conversationType,
+              };
+
+              let recipientOnline = false;
+              const targetUserId = msg.payload?.targetUserId;
+              const targetUsername = typeof msg.payload?.targetUsername === "string"
+                ? msg.payload.targetUsername.replace(/^@/, "").trim().toLowerCase()
+                : "";
+              const targetPhone = msg.payload?.targetPhone
+                ? String(msg.payload.targetPhone).replace(/\D/g, "").slice(-10)
+                : "";
+              if (
+                conversationType === "direct" &&
+                (targetUserId || targetUsername || targetPhone)
+              ) {
+                for (const otherClient of clients.values()) {
+                  if (
+                    otherClient.id === clientId ||
+                    !otherClient.subscribedConversationIds.has(conversationId)
+                  ) continue;
+                  const otherPhoneDigits = (otherClient.phone || "").replace(/\D/g, "").slice(-10);
+                  if (
+                    (targetUserId && otherClient.userId === targetUserId) ||
+                    (targetUsername && otherClient.username?.toLowerCase() === targetUsername) ||
+                    (targetPhone && otherPhoneDigits && otherPhoneDigits === targetPhone)
+                  ) {
+                    if (otherClient.ws.readyState === WebSocket.OPEN) {
+                      otherClient.ws.send(JSON.stringify(msg));
+                      recipientOnline = true;
+                    }
+                  }
+                }
+              } else {
+                const result = await broadcastToConversation(msg, conversationId, client.userId ?? clientId, clientId);
+                recipientOnline = result.recipientDeliveredCount > 0;
+              }
               ws.send(JSON.stringify({
-                type: "chat:sent",
+                type: recipientOnline ? "chat:delivered" : "chat:sent",
+                conversationId,
+                conversationType,
                 payload: {
-                  messageId: msg.payload?.id,
-                  conversationId: msg.conversationId,
-                  status: "sent",
+                  messageId,
+                  conversationId,
+                  status: recipientOnline ? "delivered" : "sent",
                 },
               }));
+              break;
             }
-            break;
           }
 
           case "chat:read": {

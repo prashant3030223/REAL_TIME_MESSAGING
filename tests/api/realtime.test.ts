@@ -365,6 +365,20 @@ test("direct chat delivery targets the username and uses the sender profile iden
     }));
     await Promise.all([senderPresence, recipientPresence, unrelatedPresence]);
 
+    const subscribedPromise = recipient.waitFor((message) =>
+      message.type === "conversation:subscribed" &&
+      message.payload?.conversationId === "direct-conversation"
+    );
+    recipient.ws.send(JSON.stringify({
+      type: "conversation:subscribe",
+      conversationId: "direct-conversation",
+    }));
+    recipient.ws.send(JSON.stringify({
+      type: "conversation:subscribe",
+      conversationId: "direct-conversation",
+    }));
+    await subscribedPromise;
+
     const receivedPromise = recipient.waitFor((message) =>
       message.type === "chat:message" && message.payload?.id === "targeted-message"
     );
@@ -373,8 +387,12 @@ test("direct chat delivery targets the username and uses the sender profile iden
     );
     sender.ws.send(JSON.stringify({
       type: "chat:message",
+      conversationId: "direct-conversation",
+      conversationType: "direct",
       payload: {
         id: "targeted-message",
+        conversationId: "direct-conversation",
+        conversationType: "direct",
         targetUsername: "king",
         targetChatName: "King Profile",
         senderName: "Forged Name",
@@ -386,6 +404,10 @@ test("direct chat delivery targets the username and uses the sender profile iden
     const [received] = await Promise.all([receivedPromise, deliveryPromise]);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(received.payload.senderId, "sender-id");
+    assert.equal(received.conversationId, "direct-conversation");
+    assert.equal(received.conversationType, "direct");
+    assert.equal(received.payload.conversationId, "direct-conversation");
+    assert.equal(received.payload.conversationType, "direct");
     assert.equal(received.payload.senderName, "Alpha Profile");
     assert.equal(received.payload.senderUsername, "alpha");
     assert.equal(recipient.countMessages((message) =>
@@ -393,6 +415,35 @@ test("direct chat delivery targets the username and uses the sender profile iden
     ), 1);
     assert.equal(unrelated.hasMessage((message) =>
       message.type === "chat:message" && message.payload?.id === "targeted-message"
+    ), false);
+
+    const unsubscribePromise = recipient.waitFor((message) =>
+      message.type === "conversation:unsubscribed" &&
+      message.payload?.conversationId === "direct-conversation"
+    );
+    recipient.ws.send(JSON.stringify({
+      type: "conversation:unsubscribe",
+      conversationId: "direct-conversation",
+    }));
+    await unsubscribePromise;
+    const notDeliveredPromise = sender.waitFor((message) =>
+      message.type === "chat:sent" && message.payload?.messageId === "after-unsubscribe"
+    );
+    sender.ws.send(JSON.stringify({
+      type: "chat:message",
+      conversationId: "direct-conversation",
+      conversationType: "direct",
+      payload: {
+        id: "after-unsubscribe",
+        conversationId: "direct-conversation",
+        conversationType: "direct",
+        targetUsername: "king",
+        text: "Should not be delivered",
+      },
+    }));
+    await notDeliveredPromise;
+    assert.equal(recipient.hasMessage((message) =>
+      message.type === "chat:message" && message.payload?.id === "after-unsubscribe"
     ), false);
 
     const statusPromise = sender.waitFor((message) =>
@@ -448,6 +499,14 @@ test("WebSocket relays chat messages, echoes delivery receipts, and forwards Web
     assert.equal(stoppedTypingEvent.payload.isTyping, false);
 
     // 1. Chat message exchange
+    const subscribedPromise = c2.waitFor((message) =>
+      message.type === "conversation:subscribed" && message.payload.conversationId === "conv-1"
+    );
+    c2.ws.send(JSON.stringify({
+      type: "conversation:subscribe",
+      conversationId: "conv-1",
+    }));
+    await subscribedPromise;
     const deliveredPromise = c1.waitFor((m) => m.type === "chat:delivered");
     const peerReceivePromise = c2.waitFor((m) => m.type === "chat:message");
 
@@ -461,6 +520,7 @@ test("WebSocket relays chat messages, echoes delivery receipts, and forwards Web
     c1.ws.send(JSON.stringify({
       type: "chat:message",
       conversationId: "conv-1",
+      conversationType: "direct",
       payload: testMsg,
     }));
 
@@ -468,6 +528,8 @@ test("WebSocket relays chat messages, echoes delivery receipts, and forwards Web
     assert.equal(delivered.payload.messageId, "msg-realtime-test-1");
     assert.equal(delivered.payload.status, "delivered");
     assert.equal(received.payload.text, "Real-time WebRTC and PCR test");
+    assert.equal(received.conversationId, "conv-1");
+    assert.equal(received.conversationType, "direct");
 
     const readReceiptPromise = c1.waitFor((m) =>
       m.type === "chat:read" && m.payload.messageIds?.includes("msg-realtime-test-1")
@@ -544,11 +606,14 @@ test("WebSocket relays chat messages, echoes delivery receipts, and forwards Web
   });
 });
 
-test("group realtime delivery requires a sender-owned persisted message", async () => {
+test("persisted group realtime is conversation-scoped and never falls back to a DM", async () => {
   const senderId = "group-sender";
   const recipientId = "group-recipient";
+  const directRecipientId = "direct-only-recipient";
   const conversationId = "00000000-0000-4000-8000-000000000101";
   const messageId = "00000000-0000-4000-8000-000000000102";
+  const directConversationId = "00000000-0000-4000-8000-000000000103";
+  const missingConversationMessageId = "00000000-0000-4000-8000-000000000104";
   const usersByTokenHash = new Map<string, string>();
   const makeToken = (userId: string) => {
     const token = randomBytes(32).toString("base64url");
@@ -557,7 +622,12 @@ test("group realtime delivery requires a sender-owned persisted message", async 
   };
   const senderToken = makeToken(senderId);
   const recipientToken = makeToken(recipientId);
-  let savedMessage: { senderId: string; text: string } | undefined;
+  const directRecipientToken = makeToken(directRecipientId);
+  let savedMessage: { conversationId: string; senderId: string; text: string } | undefined;
+  const membersByConversation = new Map([
+    [conversationId, new Set([senderId, recipientId])],
+    [directConversationId, new Set([senderId, recipientId, directRecipientId])],
+  ]);
   const database = {
     query: async (sql: string, values: unknown[] = []) => {
       if (sql.includes("SELECT user_id FROM app_sessions")) {
@@ -566,31 +636,49 @@ test("group realtime delivery requires a sender-owned persisted message", async 
       }
       if (sql.includes("SELECT username, display_name, avatar, phone FROM app_users")) {
         const userId = String(values[0]);
+        const displayNames: Record<string, string> = {
+          [senderId]: "Group sender",
+          [recipientId]: "Group recipient",
+          [directRecipientId]: "Direct-only recipient",
+        };
         return {
           rows: [{
             username: userId,
-            display_name: userId === senderId ? "Group sender" : "Group recipient",
+            display_name: displayNames[userId] || "Realtime user",
             avatar: null,
             phone: null,
           }],
         };
       }
+      if (sql.includes("SELECT 1") && sql.includes("FROM app_conversation_members")) {
+        const members = membersByConversation.get(String(values[0]));
+        return {
+          rows: members?.has(String(values[1])) ? [{ "?column?": 1 }] : [],
+        };
+      }
       if (sql.includes("LEFT JOIN app_messages message")) {
+        const requestedConversationId = String(values[0]);
         return {
           rows: [{
-            type: "group",
-            role: "member",
-            message_sender_id: savedMessage?.senderId ?? null,
-            message_text: savedMessage?.text ?? null,
+            type: requestedConversationId === conversationId ? "group" : "direct",
+            role: String(values[1]) === senderId ? "member" : null,
+            message_sender_id: savedMessage?.conversationId === requestedConversationId
+              ? savedMessage.senderId
+              : null,
+            message_text: savedMessage?.conversationId === requestedConversationId
+              ? savedMessage.text
+              : null,
           }],
         };
       }
       if (sql.includes("SELECT member.user_id, member.is_locked, conversation.type")) {
+        const members = membersByConversation.get(String(values[0]));
         return {
-          rows: [
-            { user_id: senderId, type: "group" },
-            { user_id: recipientId, type: "group" },
-          ],
+          rows: [...(members || [])].map((userId) => ({
+            user_id: userId,
+            type: String(values[0]) === conversationId ? "group" : "direct",
+            is_locked: false,
+          })),
         };
       }
       if (sql.includes("UPDATE app_message_receipts") || sql.includes("UPDATE app_messages")) {
@@ -603,7 +691,53 @@ test("group realtime delivery requires a sender-owned persisted message", async 
   await withRealtimeServer(async (wsUrl) => {
     const sender = createConnectedClient(wsUrl, senderToken);
     const recipient = createConnectedClient(wsUrl, recipientToken);
-    await Promise.all([sender.openPromise, recipient.openPromise]);
+    const directRecipient = createConnectedClient(wsUrl, directRecipientToken);
+    await Promise.all([sender.openPromise, recipient.openPromise, directRecipient.openPromise]);
+
+    const groupSubscribed = recipient.waitFor((message) =>
+      message.type === "conversation:subscribed" &&
+      message.payload?.conversationId === conversationId
+    );
+    const directSubscribed = recipient.waitFor((message) =>
+      message.type === "conversation:subscribed" &&
+      message.payload?.conversationId === directConversationId
+    );
+    const directRecipientSubscribed = directRecipient.waitFor((message) =>
+      message.type === "conversation:subscribed" &&
+      message.payload?.conversationId === directConversationId
+    );
+    recipient.ws.send(JSON.stringify({
+      type: "conversation:subscribe",
+      conversationId,
+    }));
+    recipient.ws.send(JSON.stringify({
+      type: "conversation:subscribe",
+      conversationId: directConversationId,
+    }));
+    directRecipient.ws.send(JSON.stringify({
+      type: "conversation:subscribe",
+      conversationId: directConversationId,
+    }));
+    await Promise.all([groupSubscribed, directSubscribed, directRecipientSubscribed]);
+
+    const missingConversationRejected = sender.waitFor((message) =>
+      message.type === "chat:send_rejected" &&
+      message.payload.messageId === missingConversationMessageId
+    );
+    sender.ws.send(JSON.stringify({
+      type: "chat:message",
+      conversationType: "group",
+      payload: {
+        id: missingConversationMessageId,
+        targetUserId: directRecipientId,
+        targetUsername: "direct-only-recipient",
+        text: "Must not fall back to a DM",
+      },
+    }));
+    await missingConversationRejected;
+    assert.equal(directRecipient.hasMessage((message) =>
+      message.type === "chat:message" && message.payload?.id === missingConversationMessageId
+    ), false);
 
     const rejectedPromise = sender.waitFor((message) =>
       message.type === "chat:send_rejected" && message.payload.messageId === messageId
@@ -611,7 +745,8 @@ test("group realtime delivery requires a sender-owned persisted message", async 
     sender.ws.send(JSON.stringify({
       type: "chat:message",
       conversationId,
-      payload: { id: messageId, text: "Not persisted" },
+      conversationType: "group",
+      payload: { id: messageId, conversationId, conversationType: "group", text: "Not persisted" },
     }));
     await rejectedPromise;
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -619,20 +754,40 @@ test("group realtime delivery requires a sender-owned persisted message", async 
       message.type === "chat:message" && message.payload?.id === messageId
     ), false);
 
-    savedMessage = { senderId, text: "Saved message" };
+    savedMessage = { conversationId, senderId, text: "Saved message" };
     const deliveredPromise = recipient.waitFor((message) =>
       message.type === "chat:message" && message.payload?.id === messageId
     );
     sender.ws.send(JSON.stringify({
       type: "chat:message",
       conversationId,
-      payload: { id: messageId, text: savedMessage.text },
+      conversationType: "direct",
+      payload: {
+        id: messageId,
+        conversationId: directConversationId,
+        conversationType: "direct",
+        targetUserId: directRecipientId,
+        targetUsername: "direct-only-recipient",
+        text: savedMessage.text,
+      },
     }));
     const delivered = await deliveredPromise;
     assert.equal(delivered.payload.text, "Saved message");
+    assert.equal(delivered.conversationId, conversationId);
+    assert.equal(delivered.conversationType, "group");
+    assert.equal(delivered.payload.conversationId, conversationId);
+    assert.equal(delivered.payload.conversationType, "group");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(recipient.countMessages((message) =>
+      message.type === "chat:message" && message.payload?.id === messageId
+    ), 1);
+    assert.equal(directRecipient.hasMessage((message) =>
+      message.type === "chat:message" && message.payload?.id === messageId
+    ), false);
 
     sender.ws.close();
     recipient.ws.close();
+    directRecipient.ws.close();
   }, database);
 });
 

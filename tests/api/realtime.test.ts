@@ -585,7 +585,7 @@ test("group realtime delivery requires a sender-owned persisted message", async 
           }],
         };
       }
-      if (sql.includes("SELECT member.user_id, conversation.type")) {
+      if (sql.includes("SELECT member.user_id, member.is_locked, conversation.type")) {
         return {
           rows: [
             { user_id: senderId, type: "group" },
@@ -875,7 +875,7 @@ test("persisted direct-chat reactions reach other conversation members", async (
         assert.deepEqual(values.slice(0, 3), [messageId, conversationId, senderId]);
         return { rows: [{ reactions: { "❤️": [senderId] } }], rowCount: 1 };
       }
-      if (sql.includes("SELECT member.user_id, conversation.type")) {
+      if (sql.includes("SELECT member.user_id, member.is_locked, conversation.type")) {
         return {
           rows: [
             { user_id: senderId, type: "direct" },
@@ -994,7 +994,7 @@ test("authenticated call signaling is routed only to participants, including pho
       if (sql.includes("UPDATE app_messages m")) {
         return { rows: (values[0] as string[]).map((id) => ({ id })) };
       }
-      if (sql.includes("SELECT member.user_id, conversation.type")) {
+      if (sql.includes("SELECT member.user_id, member.is_locked, conversation.type")) {
         return {
           rows: [
             { user_id: "caller-user", type: "group" },

@@ -31,6 +31,51 @@ test("normalizePhoneNumber formats phone numbers for SMS Horizon", () => {
   assert.equal(normalizePhoneNumber("+1 (555) 123-4567"), "15551234567");
 });
 
+test("app PIN is hashed server-side and verified without returning the PIN", async () => {
+  await withServer(async (baseUrl) => {
+    const sent = await fetch(`${baseUrl}/api/auth/send-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: "+15551230001" }),
+    });
+    const sentBody = await sent.json() as { devOtp?: string };
+    assert.ok(sentBody.devOtp);
+    const signedIn = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: "+15551230001", otp: sentBody.devOtp }),
+    });
+    const cookie = signedIn.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(cookie);
+
+    const savedPin = await fetch(`${baseUrl}/api/auth/app-pin`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ newPin: "7391" }),
+    });
+    assert.equal(savedPin.status, 200);
+    assert.deepEqual(await savedPin.json(), { hasPin: true });
+
+    const status = await fetch(`${baseUrl}/api/auth/app-pin`, { headers: { Cookie: cookie } });
+    assert.deepEqual(await status.json(), { hasPin: true });
+
+    const incorrect = await fetch(`${baseUrl}/api/auth/app-pin/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ pin: "1111" }),
+    });
+    assert.equal(incorrect.status, 401);
+
+    const verified = await fetch(`${baseUrl}/api/auth/app-pin/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ pin: "7391" }),
+    });
+    assert.equal(verified.status, 200);
+    assert.deepEqual(await verified.json(), { verified: true });
+  });
+});
+
 test("POST /api/auth/send-otp validates phone number payload", async () => {
   await withServer(async (baseUrl) => {
     const res = await fetch(`${baseUrl}/api/auth/send-otp`, {
@@ -286,14 +331,37 @@ test("DELETE /api/auth/account requires a session and removes the account", asyn
     const unauthenticatedDelete = await fetch(`${baseUrl}/api/auth/account`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ confirmation: "DELETE" }),
     });
     assert.equal(unauthenticatedDelete.status, 401);
+
+    const unverifiedDelete = await fetch(`${baseUrl}/api/auth/account`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ confirmation: "DELETE" }),
+    });
+    assert.equal(unverifiedDelete.status, 403);
+
+    const deletionOtpResponse = await fetch(`${baseUrl}/api/auth/account/delete-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(deletionOtpResponse.status, 200);
+    const deletionOtp = await deletionOtpResponse.json() as { devOtp?: string };
+    assert.ok(deletionOtp.devOtp);
+
+    const verifyDeletionOtp = await fetch(`${baseUrl}/api/auth/account/delete-otp/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ otp: deletionOtp.devOtp }),
+    });
+    assert.equal(verifyDeletionOtp.status, 200);
 
     const deleteResponse = await fetch(`${baseUrl}/api/auth/account`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ confirmation: "DELETE" }),
     });
     assert.equal(deleteResponse.status, 204);
 

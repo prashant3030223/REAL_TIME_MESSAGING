@@ -34,7 +34,7 @@ type SettingsViewProps = {
   currentUser: User;
   onUpdateUser: (user: User) => Promise<void>;
   onLockApp: () => void;
-  appPin: string | null;
+  appPin: boolean;
   hasLockedConversations: boolean;
   onUpdatePin: (pin: string | null) => void;
   accessibility: AccessibilitySettings;
@@ -124,7 +124,7 @@ export function SettingsView({
   }
 
   // Security state
-  const [newPin, setNewPin] = useState(appPin ?? "");
+  const [newPin, setNewPin] = useState("");
 
   async function handleSaveProfile() {
     setSavingProfile(true);
@@ -670,8 +670,8 @@ export function SettingsView({
                 </button>
                 <span className="lock-hint">
                   {appPin
-                    ? "Locking hides all chats behind your 4-digit PIN immediately."
-                    : "Set a 4-digit PIN to enable instant app locking."}
+                  ? "Locking hides all chats behind your 4-digit PIN immediately."
+                  : "Set a 4-digit PIN to enable instant app locking."}
                 </span>
               </div>
             </div>

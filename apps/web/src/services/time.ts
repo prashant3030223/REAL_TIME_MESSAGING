@@ -31,6 +31,34 @@ export function formatCallTimestamp(timestamp: string, now = new Date()): string
   return date.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
 }
 
+export function formatConversationTimestamp(timestamp: string | undefined, now = new Date()): string {
+  if (!timestamp) return "Recent";
+  const date = parseTimestamp(timestamp);
+  if (!date) return timestamp;
+
+  if (isSameLocalDay(date, now)) {
+    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (isSameLocalDay(date, yesterday)) return "Yesterday";
+
+  const daysAgo = Math.floor(
+    (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() -
+      new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) /
+      86_400_000,
+  );
+  if (daysAgo > 1 && daysAgo < 7) {
+    return date.toLocaleDateString([], { weekday: "short" });
+  }
+
+  return date.toLocaleDateString([], {
+    day: "numeric",
+    month: "short",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+}
+
 export function formatLastSeen(timestamp: string | undefined, now = new Date()): string {
   if (!timestamp || timestamp === "Offline") return "Offline";
   if (timestamp === "Online now") return timestamp;

@@ -232,7 +232,7 @@ test("read receipt details show timestamps only when a recipient allows them", a
         const userId = tokens.get((values[0] as Buffer).toString("hex"));
         return { rows: userId ? [{ user_id: userId }] : [] };
       }
-      if (sql.includes("SELECT 1 FROM app_conversation_members own")) {
+      if (sql.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         return { rows: [{ "?column?": 1 }], rowCount: 1 };
       }
       if (sql.includes("SELECT sender_id") && sql.includes("FROM app_messages")) {
@@ -414,6 +414,119 @@ test("reopening the same direct chat reuses one conversation", async () => {
     const list = await fetch(`${baseUrl}/api/conversations`);
     const listBody = await list.json() as { conversations: Array<{ peerUserId?: string }> };
     assert.equal(listBody.conversations.filter((conversation) => conversation.peerUserId === peerUserId).length, 1);
+  });
+});
+
+test("conversation lock and preferences are persisted in the member record", async () => {
+  const sessionToken = "b".repeat(43);
+  const userId = "00000000-0000-4000-8000-000000000031";
+  const peerId = "00000000-0000-4000-8000-000000000032";
+  const conversationId = "00000000-0000-4000-8000-000000000033";
+  const saved = { isLocked: false, isMuted: false, mutedUntil: null as string | null, accentColorId: null as string | null };
+  let pinVerified = false;
+  const database = {
+    query: async (sql: string, values: unknown[] = []) => {
+      if (sql.includes("app_pin_verified_until")) {
+        return { rows: pinVerified ? [{ "?column?": 1 }] : [] };
+      }
+      if (sql.includes("SELECT user_id FROM app_sessions")) {
+        return { rows: [{ user_id: userId }] };
+      }
+      if (sql.includes("SELECT own.is_locked FROM app_conversation_members own")) {
+        return { rows: [{ is_locked: saved.isLocked }] };
+      }
+      if (sql.includes("FROM app_users")) {
+        return { rows: [{ has_pin: true }] };
+      }
+      if (sql.includes("UPDATE app_conversation_members") && sql.includes("SET is_locked")) {
+        saved.isLocked = values[2] as boolean;
+        return { rows: [{ is_locked: saved.isLocked }] };
+      }
+      if (sql.includes("UPDATE app_conversation_members") && sql.includes("accent_color_id")) {
+        if (sql.includes("is_muted =")) saved.isMuted = values[0] as boolean;
+        if (sql.includes("muted_until =")) saved.mutedUntil = values[1] as string | null;
+        if (sql.includes("accent_color_id =")) {
+          saved.accentColorId = values[values.length - 3] as string | null;
+        }
+        return {
+          rows: [{
+            is_muted: saved.isMuted,
+            muted_until: saved.mutedUntil,
+            accent_color_id: saved.accentColorId,
+          }],
+        };
+      }
+      if (sql.includes("SELECT c.id, c.type, c.name")) {
+        return {
+          rows: [{
+            id: conversationId,
+            type: "direct",
+            name: "Peer",
+            description: "",
+            avatar: "",
+            current_user_role: "owner",
+            is_locked: saved.isLocked,
+            is_muted: saved.isMuted,
+            muted_until: saved.mutedUntil,
+            accent_color_id: saved.accentColorId,
+            members: null,
+            peer_user_id: peerId,
+            peer_username: "peer",
+            peer_name: "Peer",
+            peer_avatar: "/avatars/boy.png",
+            peer_phone: null,
+            peer_last_seen_at: null,
+            last_message_id: "00000000-0000-4000-8000-000000000034",
+            last_message_sender_id: peerId,
+            last_message_sender_name: "Peer",
+            last_message_sender_avatar: "/avatars/boy.png",
+            last_message_text: "private preview",
+            last_message_status: "sent",
+            last_message_created_at: new Date().toISOString(),
+            last_message_expires_at: null,
+            unread_count: 3,
+            disappearing_timer_hours: 0,
+            group_permissions: null,
+            updated_at: new Date().toISOString(),
+          }],
+        };
+      }
+      throw new Error(`Unexpected conversation preference query: ${sql}`);
+    },
+  } as unknown as Pool;
+
+  await withServer(database, async (baseUrl) => {
+    const headers = {
+      "Content-Type": "application/json",
+      Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`,
+    };
+    const lockResponse = await fetch(`${baseUrl}/api/conversations/${conversationId}/lock`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ isLocked: true }),
+    });
+    assert.equal(lockResponse.status, 200);
+
+    const preferenceRequest = () => fetch(`${baseUrl}/api/conversations/${conversationId}/preferences`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ isMuted: true, mutedUntil: null, accentColorId: "green" }),
+    });
+    const lockedPreferencesResponse = await preferenceRequest();
+    assert.equal(lockedPreferencesResponse.status, 423);
+    pinVerified = true;
+    const preferencesResponse = await preferenceRequest();
+    assert.equal(preferencesResponse.status, 200);
+
+    const listResponse = await fetch(`${baseUrl}/api/conversations`, { headers });
+    assert.equal(listResponse.status, 200);
+    const list = await listResponse.json() as { conversations: Array<Record<string, unknown>> };
+    const conversation = list.conversations[0]!;
+    assert.equal(conversation["isLocked"], true);
+    assert.equal(conversation["isMuted"], true);
+    assert.equal(conversation["accentColorId"], "green");
+    assert.equal(conversation["unreadCount"], 0);
+    assert.equal("lastMessage" in conversation, false);
   });
 });
 
@@ -645,7 +758,7 @@ test("conversation disappearing timer validates and persists member settings", a
     query: async (sql: string, values: unknown[] = []) => {
       statements.push(sql);
       if (sql.includes("SELECT user_id FROM app_sessions")) return { rows: [{ user_id: userId }] };
-      if (sql.includes("SELECT 1 FROM app_conversation_members own")) {
+      if (sql.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         return { rows: [{ "?column?": 1 }], rowCount: 1 };
       }
       if (sql.includes("UPDATE app_conversations") && sql.includes("disappearing_timer_hours")) {
@@ -796,7 +909,7 @@ test("core-contact auto-read sends a live read receipt", async () => {
         );
         return { rows: [{ user_id: userId }] };
       }
-      if (sql.includes("SELECT 1 FROM app_conversation_members")) {
+      if (sql.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         return { rows: [{ "?column?": 1 }], rowCount: 1 };
       }
       if (sql.includes("SELECT conversation.type, member.role, conversation.group_permissions")) {
@@ -1115,7 +1228,7 @@ test("group moderators can remove another member's message and the action is aud
       if (query.includes("FROM app_sessions")) {
         return { rows: [{ user_id: moderatorId }], rowCount: 1 };
       }
-      if (query.includes("SELECT 1 FROM app_conversation_members own")) {
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         return { rows: [{}], rowCount: 1 };
       }
       if (query.includes("SELECT sender_id, text, attachments FROM app_messages")) {
@@ -1356,7 +1469,7 @@ test("group permissions persist and restrict messaging, media, polls, pins, and 
       if (query.includes("SELECT conversation.type, member.role, conversation.group_permissions")) {
         return { rows: [{ type: "group", role: actorRole, group_permissions: permissions }], rowCount: 1 };
       }
-      if (query.includes("SELECT 1 FROM app_conversation_members own")) {
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         return { rows: [{}], rowCount: 1 };
       }
       if (query.includes("UPDATE app_conversations")) {
@@ -1602,7 +1715,7 @@ test("scheduled messages require authentication, persist for the sender, and can
       if (query.includes("FROM app_sessions")) {
         return { rows: [{ user_id: currentUserId }], rowCount: 1 };
       }
-      if (query.includes("SELECT 1 FROM app_conversation_members")) {
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         assert.deepEqual(values, [conversationId, currentUserId]);
         return { rows: [{}], rowCount: 1 };
       }
@@ -1797,10 +1910,17 @@ test("readiness and conversation lock endpoints", async (t) => {
     const userId = "00000000-0000-4000-8000-000000000001";
     const conversationId = "00000000-0000-4000-8000-000000000002";
     let membershipExists = true;
+    let pinVerified = false;
     const database = {
       query: async (query: string, values: unknown[] = []) => {
+        if (query.includes("app_pin_verified_until")) {
+          return { rows: pinVerified ? [{ "?column?": 1 }] : [], rowCount: pinVerified ? 1 : 0 };
+        }
         if (query.includes("FROM app_sessions")) {
           return { rows: [{ user_id: userId }], rowCount: 1 };
+        }
+        if (query.includes("FROM app_users")) {
+          return { rows: [{ has_pin: true }], rowCount: 1 };
         }
         if (query.includes("FROM app_conversation_members own")) {
           return {
@@ -1860,7 +1980,7 @@ test("readiness and conversation lock endpoints", async (t) => {
           avatar: "",
           currentUserRole: "member",
           isLocked: true,
-          unreadCount: 2,
+          unreadCount: 0,
           updatedAt: listResult.conversations[0]?.updatedAt,
         },
       ]);
@@ -1882,8 +2002,16 @@ test("readiness and conversation lock endpoints", async (t) => {
       assert.deepEqual(await lockResponse.json(), { isLocked: true });
 
       const unlockResponse = await updateLock(false);
-      assert.equal(unlockResponse.status, 200);
-      assert.deepEqual(await unlockResponse.json(), { isLocked: false });
+      assert.equal(unlockResponse.status, 423);
+      assert.equal(
+        (await unlockResponse.json() as { error: { code: string } }).error.code,
+        "PIN_REQUIRED",
+      );
+
+      pinVerified = true;
+      const verifiedUnlockResponse = await updateLock(false);
+      assert.equal(verifiedUnlockResponse.status, 200);
+      assert.deepEqual(await verifiedUnlockResponse.json(), { isLocked: false });
 
       membershipExists = false;
       const notMemberResponse = await updateLock(true);
@@ -2051,7 +2179,7 @@ test("streams attachments larger than 10 MB to storage and serves them to conver
       if (query.includes("SELECT conversation.type, member.role")) {
         return { rows: [{ type: "direct", role: "member", group_permissions: null }], rowCount: 1 };
       }
-      if (query.includes("SELECT 1 FROM app_conversation_members")) return { rows: [{}], rowCount: 1 };
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) return { rows: [{}], rowCount: 1 };
       throw new Error(`Unexpected attachment database query: ${query}`);
     },
   } as unknown as Pool;
@@ -2110,7 +2238,7 @@ test("deleting a message removes its R2 object and broadcasts deletion after dat
     query: async (query: string) => {
       statements.push(query);
       if (query.includes("SELECT user_id FROM app_sessions")) return { rows: [{ user_id: userId }], rowCount: 1 };
-      if (query.includes("SELECT 1 FROM app_conversation_members")) return { rows: [{}], rowCount: 1 };
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) return { rows: [{}], rowCount: 1 };
       if (query.includes("SELECT sender_id, attachments FROM app_messages")) {
         return {
           rows: [{
@@ -2173,7 +2301,7 @@ test("rejects an R2 attachment reference owned by another conversation", async (
   const database = {
     query: async (query: string) => {
       if (query.includes("SELECT user_id FROM app_sessions")) return { rows: [{ user_id: userId }], rowCount: 1 };
-      if (query.includes("SELECT 1 FROM app_conversation_members")) return { rows: [{}], rowCount: 1 };
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) return { rows: [{}], rowCount: 1 };
       if (query.includes("SELECT conversation.type, member.role, conversation.group_permissions")) {
         return { rows: [{ type: "direct", role: "member", group_permissions: {} }], rowCount: 1 };
       }
@@ -2263,7 +2391,7 @@ test("forwards R2 attachments into a new conversation-scoped object", async () =
   const database = {
     query: async (query: string, values: unknown[] = []) => {
       if (query.includes("SELECT user_id FROM app_sessions")) return { rows: [{ user_id: userId }], rowCount: 1 };
-      if (query.includes("SELECT 1 FROM app_conversation_members")) {
+      if (query.includes("SELECT own.is_locked FROM app_conversation_members own")) {
         assert.ok([sourceConversationId, targetConversationId].includes(values[0] as string));
         return { rows: [{}], rowCount: 1 };
       }

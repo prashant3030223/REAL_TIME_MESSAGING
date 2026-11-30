@@ -14,7 +14,11 @@ import {
   getR2AttachmentKey,
 } from "./objectStorage.js";
 import type { R2AttachmentStorage } from "./objectStorage.js";
-import { resolveSessionUserId, SESSION_COOKIE_NAME } from "./auth.js";
+import {
+  hasActiveAppPinGrant,
+  resolveSessionUserId,
+  SESSION_COOKIE_NAME,
+} from "./auth.js";
 import { persistMessageReaction } from "./messageReactions.js";
 import { areUsersConnected } from "./connections.js";
 import {
@@ -58,6 +62,15 @@ const UpdateMemberRoleSchema = z.object({
 const UpdateConversationLockSchema = z.object({
   isLocked: z.boolean(),
 });
+const UpdateConversationPreferencesSchema = z.object({
+  isMuted: z.boolean().optional(),
+  mutedUntil: z.string().datetime().nullable().optional(),
+  accentColorId: z.enum(["pink", "green", "indigo", "amber"]).nullable().optional(),
+}).strict().refine((value) =>
+  value.isMuted !== undefined ||
+  value.mutedUntil !== undefined ||
+  value.accentColorId !== undefined
+);
 const MessageReactionSchema = z.object({
   emoji: z.string().min(1).max(64),
   isReacting: z.boolean(),
@@ -377,9 +390,9 @@ export function createConversationsRouter(
     }
   }
 
-  async function requireMembership(conversationId: string, userId: string) {
-    const membership = await database!.query(
-      `SELECT 1 FROM app_conversation_members own
+  async function requireMembership(conversationId: string, userId: string, request: Request) {
+    const membership = await database!.query<{ is_locked: boolean }>(
+      `SELECT own.is_locked FROM app_conversation_members own
        WHERE own.conversation_id = $1 AND own.user_id = $2
          AND (
            NOT EXISTS (
@@ -406,12 +419,19 @@ export function createConversationsRouter(
     if (membership.rows.length === 0) {
       throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found.");
     }
+    if (
+      membership.rows[0]?.is_locked &&
+      !(await hasActiveAppPinGrant(database, request.cookies?.[SESSION_COOKIE_NAME]))
+    ) {
+      throw new ApiError(423, "PIN_REQUIRED", "Verify your app PIN to access this locked conversation.");
+    }
   }
 
   async function normalizeR2Attachments(
     attachments: unknown[] | undefined,
     conversationId: string,
     userId: string,
+    request: Request,
   ): Promise<unknown[] | undefined> {
     if (!attachments) return undefined;
     return Promise.all(attachments.map(async (attachment) => {
@@ -429,7 +449,7 @@ export function createConversationsRouter(
       const sourceConversationId = sourceUrl?.[1];
       if (sourceConversationId && sourceUrl?.[2]?.toLowerCase() === attachmentId.data.toLowerCase() &&
         sourceConversationId !== conversationId) {
-        await requireMembership(sourceConversationId, userId);
+        await requireMembership(sourceConversationId, userId, request);
         const sourceKey = getR2AttachmentKey(sourceConversationId, attachmentId.data);
         const sourceMetadata = await attachmentStorage.headObject(sourceKey);
         if (
@@ -556,7 +576,7 @@ export function createConversationsRouter(
         throw new ApiError(503, "ATTACHMENT_STORAGE_UNAVAILABLE", "Persistent storage is required to upload attachments.");
       }
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const access = await getGroupPermissionContext(conversationId, userId);
       requireGroupPermission(access, "sendMessages", "send messages");
       requireGroupPermission(access, "sendMedia", "send media");
@@ -620,7 +640,7 @@ export function createConversationsRouter(
         throw new ApiError(503, "ATTACHMENT_STORAGE_UNAVAILABLE", "Persistent storage is required to download attachments.");
       }
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const objectKey = getR2AttachmentKey(conversationId, attachmentId);
       const metadata = await attachmentStorage.headObject(objectKey);
       if (
@@ -730,6 +750,9 @@ export function createConversationsRouter(
         type: string;
         current_user_role: "owner" | "admin" | "moderator" | "member";
         is_locked: boolean;
+        is_muted: boolean;
+        muted_until: Date | string | null;
+        accent_color_id: string | null;
         members: Array<{
           id: string;
           name: string;
@@ -760,7 +783,9 @@ export function createConversationsRouter(
       }>(
         `SELECT c.id, c.type, c.name, c.description, c.avatar, c.disappearing_timer_hours,
                 c.group_permissions, c.updated_at,
-                own.role AS current_user_role, own.is_locked, group_members.members,
+                own.role AS current_user_role, own.is_locked,
+                own.is_muted AND (own.muted_until IS NULL OR own.muted_until > now()) AS is_muted,
+                own.muted_until, own.accent_color_id, group_members.members,
                 peer.id AS peer_user_id, peer.username AS peer_username, peer.display_name AS peer_name,
                 peer.avatar AS peer_avatar, peer.phone AS peer_phone,
                 peer.last_seen_at AS peer_last_seen_at,
@@ -839,6 +864,9 @@ export function createConversationsRouter(
         avatar: row.type === "direct" ? row.peer_avatar ?? row.avatar ?? "" : row.avatar ?? "",
         currentUserRole: row.current_user_role,
         isLocked: row.is_locked,
+        isMuted: row.is_muted,
+        ...(row.muted_until ? { mutedUntil: new Date(row.muted_until).toISOString() } : {}),
+        ...(row.accent_color_id ? { accentColorId: row.accent_color_id } : {}),
         disappearingTimerHours: row.disappearing_timer_hours,
         ...(row.type === "group"
           ? { groupPermissions: GroupPermissionsSchema.parse(row.group_permissions ?? DEFAULT_GROUP_PERMISSIONS) }
@@ -850,9 +878,9 @@ export function createConversationsRouter(
         ...(row.peer_last_seen_at
           ? { lastSeen: new Date(row.peer_last_seen_at).toISOString() }
           : {}),
-        unreadCount: row.unread_count ?? 0,
+        unreadCount: row.is_locked ? 0 : (row.unread_count ?? 0),
         updatedAt: new Date(row.updated_at).toISOString(),
-        ...(row.last_message_id ? {
+        ...(!row.is_locked && row.last_message_id ? {
           lastMessage: {
             id: row.last_message_id,
             conversationId: row.id,
@@ -1136,6 +1164,17 @@ export function createConversationsRouter(
     }
     try {
       const userId = await getUserId(request);
+      if (parsed.data.isLocked) {
+        const pinStatus = await database.query<{ has_pin: boolean }>(
+          "SELECT app_pin_hash IS NOT NULL AS has_pin FROM app_users WHERE id = $1",
+          [userId],
+        );
+        if (!pinStatus.rows[0]?.has_pin) {
+          throw new ApiError(400, "APP_PIN_NOT_SET", "Set an app PIN before locking a conversation.");
+        }
+      } else if (!(await hasActiveAppPinGrant(database, request.cookies?.[SESSION_COOKIE_NAME]))) {
+        throw new ApiError(423, "PIN_REQUIRED", "Verify your app PIN before unlocking this conversation.");
+      }
       const result = await database.query<{ is_locked: boolean }>(
         `UPDATE app_conversation_members
          SET is_locked = $3
@@ -1149,6 +1188,61 @@ export function createConversationsRouter(
         return;
       }
       response.status(200).json({ isLocked: row.is_locked });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.patch("/:id/preferences", async (request, response, next) => {
+    const conversationId = request.params["id"] ?? "";
+    const parsed = UpdateConversationPreferencesSchema.safeParse(request.body);
+    if (!parsed.success) {
+      next(new ApiError(400, "INVALID_CONVERSATION_PREFERENCES", "Valid conversation preferences are required."));
+      return;
+    }
+    if (!database) {
+      next(new ApiError(503, "DATABASE_UNAVAILABLE", "Conversation preferences require the database."));
+      return;
+    }
+    try {
+      const userId = await getUserId(request);
+      await requireMembership(conversationId, userId, request);
+      const assignments: string[] = [];
+      const values: unknown[] = [];
+      const addAssignment = (column: string, value: unknown) => {
+        values.push(value);
+        assignments.push(`${column} = $${values.length}`);
+      };
+      if (parsed.data.isMuted !== undefined) addAssignment("is_muted", parsed.data.isMuted);
+      if (parsed.data.mutedUntil !== undefined) {
+        addAssignment("muted_until", parsed.data.mutedUntil);
+      }
+      if (parsed.data.accentColorId !== undefined) {
+        addAssignment("accent_color_id", parsed.data.accentColorId);
+      }
+      values.push(conversationId, userId);
+      const result = await database.query<{
+        is_muted: boolean;
+        muted_until: Date | string | null;
+        accent_color_id: string | null;
+      }>(
+        `UPDATE app_conversation_members
+         SET ${assignments.join(", ")}
+         WHERE conversation_id = $${values.length - 1} AND user_id = $${values.length}
+         RETURNING is_muted AND (muted_until IS NULL OR muted_until > now()) AS is_muted,
+                   muted_until, accent_color_id`,
+        values,
+      );
+      const row = result.rows[0];
+      if (!row) {
+        next(new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found."));
+        return;
+      }
+      response.status(200).json({
+        isMuted: row.is_muted,
+        mutedUntil: row.muted_until ? new Date(row.muted_until).toISOString() : null,
+        accentColorId: row.accent_color_id,
+      });
     } catch (error) {
       next(error);
     }
@@ -1175,7 +1269,7 @@ export function createConversationsRouter(
 
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const updated = await database.query<{ disappearing_timer_hours: number }>(
         `UPDATE app_conversations
          SET disappearing_timer_hours = $3, updated_at = now()
@@ -1742,7 +1836,7 @@ export function createConversationsRouter(
 
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const message = await database.query<{ sender_id: string }>(
         `SELECT sender_id
          FROM app_messages
@@ -1854,7 +1948,7 @@ export function createConversationsRouter(
 
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const result = await database.query<MessageRow>(
         `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
                 u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
@@ -1946,7 +2040,7 @@ export function createConversationsRouter(
 
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const access = await getGroupPermissionContext(conversationId, userId);
       requireGroupPermission(access, "sendMessages", "schedule messages");
       const sender = await database.query<{ display_name: string; avatar: string | null }>(
@@ -2119,7 +2213,7 @@ export function createConversationsRouter(
 
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const { id, text, idempotencyKey, attachments, voiceNote, replyToId, metadata, sharedContact } = parsed.data;
       const access = await getGroupPermissionContext(conversationId, userId);
       const hasMedia = (attachments?.length ?? 0) > 0 || Boolean(voiceNote);
@@ -2131,7 +2225,7 @@ export function createConversationsRouter(
       if (hasMedia) {
         requireGroupPermission(access, "sendMedia", "send media");
       }
-      const normalizedAttachments = await normalizeR2Attachments(attachments, conversationId, userId);
+      const normalizedAttachments = await normalizeR2Attachments(attachments, conversationId, userId, request);
       const inserted = await database.query<MessageRow>(
         `WITH inserted AS (
            INSERT INTO app_messages
@@ -2181,8 +2275,15 @@ export function createConversationsRouter(
         const row = inserted.rows[0];
 
         // Trigger auto-reply if chatting with a core contact or AI assistant
-        const otherMembers = await database.query<{ user_id: string; display_name: string; email: string }>(
-          `SELECT m.user_id, u.display_name, u.email
+        const otherMembers = await database.query<{
+          user_id: string;
+          display_name: string;
+          email: string;
+          is_locked: boolean;
+          is_muted: boolean;
+        }>(
+          `SELECT m.user_id, u.display_name, u.email, m.is_locked,
+                  m.is_muted AND (m.muted_until IS NULL OR m.muted_until > now()) AS is_muted
            FROM app_conversation_members m
            JOIN app_users u ON u.id = m.user_id
            WHERE m.conversation_id = $1 AND m.user_id <> $2`,
@@ -2202,10 +2303,11 @@ export function createConversationsRouter(
                   ? "Sent an attachment"
                   : "New message");
           for (const recipient of otherMembers.rows) {
+            if (recipient.is_muted) continue;
             void notifyPushToUser(recipient.user_id, {
               type: "message",
-              title: conversation.rows[0]?.name || sender.rows[0]?.display_name || "New message",
-              body: notificationBody.slice(0, 240),
+              title: recipient.is_locked ? "Locked chat" : conversation.rows[0]?.name || sender.rows[0]?.display_name || "New message",
+              body: recipient.is_locked ? "New message in a locked chat" : notificationBody.slice(0, 240),
               url: `/?conversation=${encodeURIComponent(conversationId)}`,
               conversationId,
               tag: `msg-${conversationId}`,
@@ -2501,7 +2603,7 @@ export function createConversationsRouter(
 
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const existing = await database.query<{ sender_id: string; text: string; attachments: unknown[] | null }>(
         "SELECT sender_id, text, attachments FROM app_messages WHERE id = $1 AND conversation_id = $2",
         [messageId, conversationId],
@@ -2627,7 +2729,7 @@ export function createConversationsRouter(
       }
 
       const normalizedAttachments = Array.isArray(parsed.data.attachments)
-        ? await normalizeR2Attachments(parsed.data.attachments, conversationId, userId)
+        ? await normalizeR2Attachments(parsed.data.attachments, conversationId, userId, request)
         : parsed.data.attachments;
       if (parsed.data.attachments !== undefined) {
         const nextAttachmentIds = new Set(getR2AttachmentIds(normalizedAttachments));
@@ -2781,7 +2883,7 @@ export function createConversationsRouter(
     }
     try {
       const userId = await getUserId(request);
-      await requireMembership(conversationId, userId);
+      await requireMembership(conversationId, userId, request);
       const existing = await database.query<{ sender_id: string; attachments: unknown[] | null }>(
         "SELECT sender_id, attachments FROM app_messages WHERE id = $1 AND conversation_id = $2",
         [messageId, conversationId],

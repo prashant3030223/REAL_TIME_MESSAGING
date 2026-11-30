@@ -56,6 +56,21 @@ const verifyOtpSchema = z.object({
   otp: z.string().trim().regex(/^\d{6}$/),
 });
 
+const appPinSchema = z.object({
+  pin: z.string().regex(/^\d{4}$/),
+}).strict();
+const updateAppPinSchema = z.object({
+  currentPin: z.string().regex(/^\d{4}$/).optional(),
+  newPin: z.string().regex(/^\d{4}$/),
+}).strict();
+const deleteAccountOtpSchema = z.object({}).strict();
+const deleteAccountOtpVerifySchema = z.object({
+  otp: z.string().trim().regex(/^\d{6}$/),
+}).strict();
+const deleteAccountSchema = z.object({
+  confirmation: z.literal("DELETE"),
+}).strict();
+
 const avatarConfigSchema = z.object({
   version: z.literal(1),
   faceShape: z.enum(["oval", "round", "square"]),
@@ -127,6 +142,16 @@ const inMemoryUsers = new Map<string, PublicUser>([
   ["kunal", { id: "u_kunal", username: "kunal", displayName: "Kunal Sharma", email: "kunal@connectsphere.app", avatar: "/avatars/boy.png", bio: "Frontend Engineer", statusText: "Offline" }],
 ]);
 const inMemorySessions = new Map<string, { userId: string; expiresAt: number }>();
+const inMemoryAppPinHashes = new Map<string, string>();
+const inMemoryAppPinFailures = new Map<string, { attempts: number; lockedUntil: number }>();
+const inMemoryAppPinVerifiedSessions = new Map<string, number>();
+const inMemoryAccountDeletionOtps = new Map<string, {
+  otpHash: string;
+  expiresAt: number;
+  createdAt: number;
+  attempts: number;
+  verifiedAt?: number;
+}>();
 
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
@@ -161,6 +186,22 @@ export async function resolveSessionUserId(
     [hashToken(token)],
   );
   return result.rows[0]?.user_id ?? null;
+}
+
+export async function hasActiveAppPinGrant(
+  database: Pool | undefined,
+  token: string | undefined,
+): Promise<boolean> {
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
+  if (!database) return (inMemoryAppPinVerifiedSessions.get(token) ?? 0) > Date.now();
+
+  const result = await database.query(
+    `SELECT 1 FROM app_sessions
+     WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+       AND app_pin_verified_until > now()`,
+    [hashToken(token)],
+  );
+  return result.rows.length > 0;
 }
 
 function deriveKey(password: string, salt: Buffer): Promise<Buffer> {
@@ -215,6 +256,16 @@ function databaseRequired(database: Pool | undefined): asserts database is Pool 
   if (!database) {
     throw new ApiError(503, "SERVICE_UNAVAILABLE", "Account services are not configured.");
   }
+}
+
+async function authenticatedAccountUserId(request: Request, database: Pool | undefined): Promise<string> {
+  const token = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const memorySession = token ? inMemorySessions.get(token) : undefined;
+  const userId = database
+    ? await resolveSessionUserId(database, token)
+    : memorySession && memorySession.expiresAt > Date.now() ? memorySession.userId : null;
+  if (!userId) throw new ApiError(401, "UNAUTHENTICATED", "Sign in to manage account security.");
+  return userId;
 }
 
 function publicUser(user: PublicUser) {
@@ -827,15 +878,420 @@ export function createAuthRouter(
       clearSessionCookie(response, secureCookies);
       throw new ApiError(503, "SERVICE_UNAVAILABLE", "Account services are not configured.");
     }
-    if (token) inMemorySessions.delete(token);
+    if (token) {
+      inMemorySessions.delete(token);
+      inMemoryAppPinVerifiedSessions.delete(token);
+    }
     clearSessionCookie(response, secureCookies);
     response.status(204).end();
+  });
+
+  router.get("/app-pin", limiter, async (request, response) => {
+    if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
+    const userId = await authenticatedAccountUserId(request, database);
+    let hasPin: boolean;
+    if (database) {
+      const result = await database.query<{ has_pin: boolean }>(
+        "SELECT app_pin_hash IS NOT NULL AS has_pin FROM app_users WHERE id = $1",
+        [userId],
+      );
+      hasPin = result.rows[0]?.has_pin ?? false;
+    } else {
+      hasPin = inMemoryAppPinHashes.has(userId);
+    }
+    response.status(200).json({ hasPin });
+  });
+
+  router.post("/app-pin/verify", limiter, async (request, response) => {
+    if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
+    const parsed = appPinSchema.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(400, "INVALID_PIN", "Enter a valid 4-digit PIN.");
+    const userId = await authenticatedAccountUserId(request, database);
+
+    if (!database) {
+      const record = inMemoryAppPinFailures.get(userId) ?? { attempts: 0, lockedUntil: 0 };
+      if (record.lockedUntil > Date.now()) {
+        throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
+      }
+      const encoded = inMemoryAppPinHashes.get(userId);
+      if (!encoded) throw new ApiError(400, "APP_PIN_NOT_SET", "Set an app PIN before unlocking.");
+      if (!(await verifyPassword(parsed.data.pin, encoded))) {
+        record.attempts += 1;
+        if (record.attempts >= 5) {
+          record.attempts = 0;
+          record.lockedUntil = Date.now() + 30_000;
+        }
+        inMemoryAppPinFailures.set(userId, record);
+        throw new ApiError(record.lockedUntil ? 429 : 401, "INVALID_PIN", "The PIN is incorrect.");
+      }
+      inMemoryAppPinFailures.delete(userId);
+      const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+      if (sessionToken) inMemoryAppPinVerifiedSessions.set(sessionToken, Date.now() + 5 * 60_000);
+      response.status(200).json({ verified: true });
+      return;
+    }
+
+    const client = await database.connect();
+    let outcome: "verified" | "invalid" | "cooldown" | "unset" = "invalid";
+    try {
+      await client.query("BEGIN");
+      const result = await client.query<{
+        app_pin_hash: string | null;
+        app_pin_failed_attempts: number;
+        app_pin_locked_until: Date | string | null;
+      }>(
+        `SELECT app_pin_hash, app_pin_failed_attempts, app_pin_locked_until
+         FROM app_users WHERE id = $1 FOR UPDATE`,
+        [userId],
+      );
+      const record = result.rows[0];
+      if (!record?.app_pin_hash) {
+        outcome = "unset";
+      } else if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
+        outcome = "cooldown";
+      } else if (await verifyPassword(parsed.data.pin, record.app_pin_hash)) {
+        await client.query(
+          "UPDATE app_users SET app_pin_failed_attempts = 0, app_pin_locked_until = NULL WHERE id = $1",
+          [userId],
+        );
+        outcome = "verified";
+      } else {
+        const attempts = record.app_pin_failed_attempts + 1;
+        await client.query(
+          `UPDATE app_users
+           SET app_pin_failed_attempts = $1,
+               app_pin_locked_until = CASE WHEN $1 >= 5 THEN now() + interval '30 seconds' ELSE NULL END
+           WHERE id = $2`,
+          [attempts, userId],
+        );
+        outcome = attempts >= 5 ? "cooldown" : "invalid";
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (outcome === "cooldown") {
+      throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
+    }
+    if (outcome === "unset") throw new ApiError(400, "APP_PIN_NOT_SET", "Set an app PIN before unlocking.");
+    if (outcome === "invalid") throw new ApiError(401, "INVALID_PIN", "The PIN is incorrect.");
+    const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (!sessionToken) throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
+    const grant = await database.query(
+      `UPDATE app_sessions
+       SET app_pin_verified_until = now() + interval '5 minutes'
+       WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`,
+      [hashToken(sessionToken)],
+    );
+    if (grant.rowCount !== 1) {
+      throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
+    }
+    response.status(200).json({ verified: true });
+  });
+
+  router.put("/app-pin", limiter, async (request, response) => {
+    if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
+    const parsed = updateAppPinSchema.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(400, "INVALID_PIN", "Enter a valid 4-digit PIN.");
+    const userId = await authenticatedAccountUserId(request, database);
+
+    if (!database) {
+      const previousHash = inMemoryAppPinHashes.get(userId);
+      const attempts = inMemoryAppPinFailures.get(userId) ?? { attempts: 0, lockedUntil: 0 };
+      if (attempts.lockedUntil > Date.now()) {
+        throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
+      }
+      if (previousHash && (!parsed.data.currentPin || !(await verifyPassword(parsed.data.currentPin, previousHash)))) {
+        attempts.attempts += 1;
+        if (attempts.attempts >= 5) {
+          attempts.attempts = 0;
+          attempts.lockedUntil = Date.now() + 30_000;
+        }
+        inMemoryAppPinFailures.set(userId, attempts);
+        throw new ApiError(attempts.lockedUntil ? 429 : 401, "INVALID_PIN", "Enter your current PIN to change it.");
+      }
+      inMemoryAppPinHashes.set(userId, await hashPassword(parsed.data.newPin));
+      inMemoryAppPinFailures.delete(userId);
+      response.status(200).json({ hasPin: true });
+      return;
+    }
+
+    const client = await database.connect();
+    let invalidCurrentPin = false;
+    try {
+      await client.query("BEGIN");
+      const result = await client.query<{
+        app_pin_hash: string | null;
+        app_pin_failed_attempts: number;
+        app_pin_locked_until: Date | string | null;
+      }>(
+        `SELECT app_pin_hash, app_pin_failed_attempts, app_pin_locked_until
+         FROM app_users WHERE id = $1 FOR UPDATE`,
+        [userId],
+      );
+      const record = result.rows[0];
+      if (!record) throw new ApiError(401, "UNAUTHENTICATED", "Sign in to manage account security.");
+      if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
+        throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
+      }
+      if (record.app_pin_hash && (
+        !parsed.data.currentPin ||
+        !(await verifyPassword(parsed.data.currentPin, record.app_pin_hash))
+      )) {
+        const attempts = record.app_pin_failed_attempts + 1;
+        await client.query(
+          `UPDATE app_users
+           SET app_pin_failed_attempts = $1,
+               app_pin_locked_until = CASE WHEN $1 >= 5 THEN now() + interval '30 seconds' ELSE NULL END
+           WHERE id = $2`,
+          [attempts, userId],
+        );
+        invalidCurrentPin = true;
+      } else {
+        const pinHash = await hashPassword(parsed.data.newPin);
+        await client.query(
+          `UPDATE app_users
+           SET app_pin_hash = $1, app_pin_failed_attempts = 0, app_pin_locked_until = NULL
+           WHERE id = $2`,
+          [pinHash, userId],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (invalidCurrentPin) throw new ApiError(401, "INVALID_PIN", "Enter your current PIN to change it.");
+    response.status(200).json({ hasPin: true });
+  });
+
+  router.delete("/app-pin", limiter, async (request, response) => {
+    if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
+    const parsed = appPinSchema.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(400, "INVALID_PIN", "Enter your current 4-digit PIN.");
+    const userId = await authenticatedAccountUserId(request, database);
+    if (!database) {
+      const existingHash = inMemoryAppPinHashes.get(userId);
+      const attempts = inMemoryAppPinFailures.get(userId) ?? { attempts: 0, lockedUntil: 0 };
+      if (attempts.lockedUntil > Date.now()) {
+        throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
+      }
+      if (!existingHash) {
+        throw new ApiError(401, "INVALID_PIN", "Enter your current PIN to remove it.");
+      }
+      if (!(await verifyPassword(parsed.data.pin, existingHash))) {
+        attempts.attempts += 1;
+        if (attempts.attempts >= 5) {
+          attempts.attempts = 0;
+          attempts.lockedUntil = Date.now() + 30_000;
+        }
+        inMemoryAppPinFailures.set(userId, attempts);
+        throw new ApiError(attempts.lockedUntil ? 429 : 401, "INVALID_PIN", "Enter your current PIN to remove it.");
+      }
+      inMemoryAppPinHashes.delete(userId);
+      inMemoryAppPinFailures.delete(userId);
+      response.status(200).json({ hasPin: false });
+      return;
+    }
+
+    const client = await database.connect();
+    let outcome: "removed" | "invalid" | "cooldown" | "unset" = "invalid";
+    try {
+      await client.query("BEGIN");
+      const result = await client.query<{
+        app_pin_hash: string | null;
+        app_pin_failed_attempts: number;
+        app_pin_locked_until: Date | string | null;
+      }>(
+        `SELECT app_pin_hash, app_pin_failed_attempts, app_pin_locked_until
+         FROM app_users WHERE id = $1 FOR UPDATE`,
+        [userId],
+      );
+      const record = result.rows[0];
+      if (!record?.app_pin_hash) {
+        outcome = "unset";
+      } else if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
+        outcome = "cooldown";
+      } else if (await verifyPassword(parsed.data.pin, record.app_pin_hash)) {
+        await client.query(
+          `UPDATE app_users
+           SET app_pin_hash = NULL, app_pin_failed_attempts = 0, app_pin_locked_until = NULL
+           WHERE id = $1`,
+          [userId],
+        );
+        outcome = "removed";
+      } else {
+        const attempts = record.app_pin_failed_attempts + 1;
+        await client.query(
+          `UPDATE app_users
+           SET app_pin_failed_attempts = $1,
+               app_pin_locked_until = CASE WHEN $1 >= 5 THEN now() + interval '30 seconds' ELSE NULL END
+           WHERE id = $2`,
+          [attempts, userId],
+        );
+        outcome = attempts >= 5 ? "cooldown" : "invalid";
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (outcome === "cooldown") {
+      throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
+    }
+    if (outcome !== "removed") throw new ApiError(401, "INVALID_PIN", "Enter your current PIN to remove it.");
+    response.status(200).json({ hasPin: false });
+  });
+
+  router.post("/account/delete-otp", limiter, async (request, response) => {
+    if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
+    if (!deleteAccountOtpSchema.safeParse(request.body).success) {
+      throw new ApiError(400, "INVALID_REQUEST", "Request a valid account deletion code.");
+    }
+    const userId = await authenticatedAccountUserId(request, database);
+    let phone: string | undefined;
+    if (database) {
+      const result = await database.query<{ phone: string | null }>(
+        "SELECT phone FROM app_users WHERE id = $1",
+        [userId],
+      );
+      phone = result.rows[0]?.phone ?? undefined;
+      if (phone) {
+        const recent = await database.query(
+          `SELECT 1 FROM app_account_deletion_otps
+           WHERE user_id = $1 AND created_at > now() - interval '45 seconds'
+           LIMIT 1`,
+          [userId],
+        );
+        if (recent.rows.length > 0) {
+          throw new ApiError(429, "RATE_LIMITED", "Wait before requesting another deletion code.");
+        }
+      }
+    } else {
+      phone = Array.from(inMemoryUsers.values()).find((user) => user.id === userId)?.phone ?? undefined;
+      const previous = inMemoryAccountDeletionOtps.get(userId);
+      if (previous && previous.createdAt + 45_000 > Date.now()) {
+        throw new ApiError(429, "RATE_LIMITED", "Wait before requesting another deletion code.");
+      }
+    }
+    if (!phone) throw new ApiError(400, "PHONE_REQUIRED", "Add and verify a phone number before deleting your account.");
+
+    const otp = randomInt(100_000, 1_000_000).toString();
+    const expiresAt = new Date(Date.now() + 5 * 60_000);
+    if (database) {
+      await database.query(
+        `INSERT INTO app_account_deletion_otps (user_id, otp_hash, expires_at)
+         VALUES ($1, $2, $3)`,
+        [userId, hashToken(otp).toString("hex"), expiresAt],
+      );
+    } else {
+      inMemoryAccountDeletionOtps.set(userId, {
+        otpHash: hashToken(otp).toString("hex"),
+        expiresAt: expiresAt.getTime(),
+        createdAt: Date.now(),
+        attempts: 0,
+      });
+    }
+    const sent = await sendSmsOtp(phone, otp, logger);
+    if (!sent.success) {
+      if (database) {
+        await database.query(
+          "DELETE FROM app_account_deletion_otps WHERE user_id = $1 AND otp_hash = $2",
+          [userId, hashToken(otp).toString("hex")],
+        );
+      } else {
+        inMemoryAccountDeletionOtps.delete(userId);
+      }
+      throw new ApiError(502, "SMS_DISPATCH_FAILED", sent.error || "Could not send the deletion code.");
+    }
+    response.status(200).json({
+      sent: true,
+      ...(process.env.NODE_ENV === "test" ? { devOtp: otp } : {}),
+    });
+  });
+
+  router.post("/account/delete-otp/verify", limiter, async (request, response) => {
+    if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
+    const parsed = deleteAccountOtpVerifySchema.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(400, "INVALID_OTP", "Enter the 6-digit deletion code.");
+    const userId = await authenticatedAccountUserId(request, database);
+
+    if (!database) {
+      const record = inMemoryAccountDeletionOtps.get(userId);
+      if (!record || record.expiresAt <= Date.now()) {
+        throw new ApiError(400, "OTP_EXPIRED", "The deletion code expired. Request a new one.");
+      }
+      if (record.attempts >= 5) throw new ApiError(429, "RATE_LIMITED", "Too many incorrect codes. Request a new one.");
+      if (!tokenMatches(hashToken(parsed.data.otp).toString("hex"), record.otpHash)) {
+        record.attempts += 1;
+        throw new ApiError(400, "INVALID_OTP", "The deletion code is incorrect.");
+      }
+      record.verifiedAt = Date.now();
+      response.status(200).json({ verified: true });
+      return;
+    }
+
+    const client = await database.connect();
+    let outcome: "verified" | "invalid" | "expired" | "limited" = "invalid";
+    try {
+      await client.query("BEGIN");
+      const result = await client.query<{
+        id: string;
+        otp_hash: string;
+        expires_at: Date | string;
+        attempts: number;
+      }>(
+        `SELECT id, otp_hash, expires_at, attempts
+         FROM app_account_deletion_otps
+         WHERE user_id = $1 AND verified_at IS NULL
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [userId],
+      );
+      const record = result.rows[0];
+      if (!record || new Date(record.expires_at).getTime() <= Date.now()) {
+        outcome = "expired";
+      } else if (record.attempts >= 5) {
+        outcome = "limited";
+      } else if (!tokenMatches(hashToken(parsed.data.otp).toString("hex"), record.otp_hash)) {
+        await client.query(
+          "UPDATE app_account_deletion_otps SET attempts = attempts + 1 WHERE id = $1",
+          [record.id],
+        );
+        outcome = "invalid";
+      } else {
+        await client.query(
+          "UPDATE app_account_deletion_otps SET verified_at = now() WHERE id = $1",
+          [record.id],
+        );
+        outcome = "verified";
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (outcome === "expired") throw new ApiError(400, "OTP_EXPIRED", "The deletion code expired. Request a new one.");
+    if (outcome === "limited") throw new ApiError(429, "RATE_LIMITED", "Too many incorrect codes. Request a new one.");
+    if (outcome === "invalid") throw new ApiError(400, "INVALID_OTP", "The deletion code is incorrect.");
+    response.status(200).json({ verified: true });
   });
 
   router.delete("/account", async (request, response) => {
     const token = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
       throw new ApiError(401, "UNAUTHENTICATED", "Sign in to delete your account.");
+    }
+    if (!deleteAccountSchema.safeParse(request.body).success) {
+      throw new ApiError(400, "REAUTHENTICATION_REQUIRED", "Verify the deletion code and type DELETE to confirm.");
     }
 
     if (database) {
@@ -855,6 +1311,17 @@ export function createAuthRouter(
         const userId = sessionResult.rows[0]?.id;
         if (!userId) {
           throw new ApiError(401, "UNAUTHENTICATED", "Sign in to delete your account.");
+        }
+        const verifiedOtp = await client.query(
+          `SELECT 1 FROM app_account_deletion_otps
+           WHERE user_id = $1 AND verified_at > now() - interval '5 minutes'
+             AND expires_at > now()
+           ORDER BY verified_at DESC LIMIT 1
+           FOR UPDATE`,
+          [userId],
+        );
+        if (verifiedOtp.rows.length === 0) {
+          throw new ApiError(403, "REAUTHENTICATION_REQUIRED", "Verify the deletion code before deleting your account.");
         }
 
         const conversations = await client.query<{ id: string }>(
@@ -890,6 +1357,10 @@ export function createAuthRouter(
       if (!session || session.expiresAt <= Date.now()) {
         throw new ApiError(401, "UNAUTHENTICATED", "Sign in to delete your account.");
       }
+      const verifiedOtp = inMemoryAccountDeletionOtps.get(session.userId);
+      if (!verifiedOtp?.verifiedAt || verifiedOtp.verifiedAt + 5 * 60_000 <= Date.now()) {
+        throw new ApiError(403, "REAUTHENTICATION_REQUIRED", "Verify the deletion code before deleting your account.");
+      }
       for (const [key, user] of inMemoryUsers) {
         if (user.id === session.userId) {
           inMemoryUsers.delete(key);
@@ -897,6 +1368,9 @@ export function createAuthRouter(
           if (user.email) resetCodesStore.delete(user.email.toLowerCase());
         }
       }
+      inMemoryAppPinHashes.delete(session.userId);
+      inMemoryAppPinFailures.delete(session.userId);
+      inMemoryAccountDeletionOtps.delete(session.userId);
       for (const [sessionToken, storedSession] of inMemorySessions) {
         if (storedSession.userId === session.userId) inMemorySessions.delete(sessionToken);
       }

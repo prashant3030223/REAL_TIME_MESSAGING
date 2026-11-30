@@ -132,6 +132,8 @@ export type Conversation = {
   isMuted?: boolean;
   isArchived?: boolean;
   isLocked?: boolean;
+  mutedUntil?: string | null;
+  accentColorId?: string | null;
   disappearingTimerHours?: number; // 0 = off, 24, 168 (7d), etc.
   wallpaper?: string;
   members?: ConversationMember[];

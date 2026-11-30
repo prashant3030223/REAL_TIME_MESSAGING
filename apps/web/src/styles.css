@@ -7593,6 +7593,29 @@ body[data-wp="mesh"]::before {
   background: rgba(255, 255, 255, 0.14);
 }
 
+.incoming-call-quick-replies {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.incoming-call-quick-replies button {
+  min-height: 34px;
+  padding: 0 12px;
+  color: rgba(242, 243, 250, 0.9);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.incoming-call-quick-replies button:hover {
+  background: rgba(255, 255, 255, 0.13);
+}
+
 .call-card {
   width: min(440px, 100%);
   border-radius: 28px;

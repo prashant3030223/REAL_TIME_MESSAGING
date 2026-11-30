@@ -2,7 +2,11 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { ChevronDown, Clock3, Copy, Download, Eye, MessageCircle, Phone, PhoneOff, Plus, Send, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
 import { soundFx, triggerHaptic } from "./services/soundFx.js";
 import { realtime } from "./services/realtime.js";
-import { formatCallTimestamp, formatLastSeen } from "./services/time.js";
+import {
+  formatCallTimestamp,
+  formatConversationTimestamp,
+  formatLastSeen,
+} from "./services/time.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { CallModal } from "./components/CallModal.js";
 import { QrModal } from "./components/QrModal.js";
@@ -28,6 +32,13 @@ import type {
   TicTacToeScore,
 } from "./views/GameZone.js";
 import { getSafeAvatar, MEMOJI_AVATARS } from "./services/avatars.js";
+import {
+  ACCENT_COLORS as ACCENTS,
+  DEFAULT_ACCENT,
+  getAccentColor,
+  getAccentId,
+  getStoredAccentColor,
+} from "./services/accentColors.js";
 import { createCompressedProfileAvatar } from "./services/avatarImage.js";
 import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
@@ -119,11 +130,21 @@ export interface ChatItem {
   msgs: ChatMessage[];
   blocked?: number;
   mute?: boolean;
+  muteUntil?: string;
+  accentColorId?: string;
+  unlockedType?: "dm" | "group";
   disappearingTimerHours?: number;
   members?: ConversationMember[];
   currentUserRole?: ConversationMember["role"];
   groupPermissions?: GroupPermissions;
   description?: string;
+}
+
+function isChatMuted(chat: ChatItem): boolean {
+  return Boolean(
+    chat.mute &&
+    (!chat.muteUntil || Date.parse(chat.muteUntil) > Date.now())
+  );
 }
 
 const DEFAULT_GROUP_PERMISSIONS: GroupPermissions = {
@@ -288,10 +309,6 @@ const GRADIENTS = [
   "linear-gradient(135deg,#ef5a5a,#b83a6a)",
 ];
 
-const DEFAULT_ACCENT = "#e0527a";
-const LEGACY_DEFAULT_ACCENT = "#12a67a";
-const ACCENTS = [DEFAULT_ACCENT, "#12a67a", "#5b6cf0", "#e0a53a"];
-
 const AVATAR_GRADIENTS = [
   "#4aa3f0,#2b5db8",
   "#a78bfa,#6d3fd1",
@@ -340,8 +357,7 @@ function getStored<T>(key: string, defaultVal: T): T {
 }
 
 function getStoredAccent(): string {
-  const savedAccent = getStored<string | null>("cs_accent", null);
-  return !savedAccent || savedAccent === LEGACY_DEFAULT_ACCENT ? DEFAULT_ACCENT : savedAccent;
+  return getStoredAccentColor(getStored<string | null>("cs_accent", null));
 }
 
 function getCleanStored<T>(key: string, isMock: (item: any) => boolean, fallback: T): T {
@@ -574,7 +590,17 @@ export function App() {
   const [reducedMotion, setReducedMotion] = useState(() => getStored("cs_rm", false));
   const [tts, setTts] = useState(() => getStored("cs_tts", false));
   const [captions, setCaptions] = useState(() => getStored("cs_captions", false));
-  const [appPin, setAppPin] = useState(() => getStored("cs_pin", "1234"));
+  const [appPin, setAppPin] = useState(false);
+  const [legacyAppPin, setLegacyAppPin] = useState(() => {
+    try {
+      const savedPin = localStorage.getItem("cs_pin") || "";
+      localStorage.removeItem("cs_pin");
+      return savedPin;
+    } catch (error) {
+      console.error("Could not clear the legacy local PIN.", error);
+      return "";
+    }
+  });
   const [isAppLocked, setIsAppLocked] = useState(false);
   const [pinEntry, setPinEntry] = useState("");
   const [pinError, setPinError] = useState(false);
@@ -624,6 +650,52 @@ export function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
+  useEffect(() => {
+    if (!isLoggedIn) {
+      setAppPin(false);
+      setLegacyAppPin("");
+      return;
+    }
+
+    let cancelled = false;
+    void fetch("/api/auth/app-pin")
+      .then(async (response) => {
+        const result = await response.json() as { hasPin?: boolean; error?: { message?: string } };
+        if (!response.ok) throw new Error(result.error?.message || "Could not load app lock settings.");
+        if (cancelled) return;
+        if (result.hasPin) {
+          setAppPin(true);
+          return;
+        }
+        if (/^\d{4}$/.test(legacyAppPin) && legacyAppPin !== "1234") {
+          const migrateResponse = await fetch("/api/auth/app-pin", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ newPin: legacyAppPin }),
+          });
+          const migrated = await migrateResponse.json() as { error?: { message?: string } };
+          if (!migrateResponse.ok) {
+            throw new Error(migrated.error?.message || "Could not securely migrate the saved app PIN.");
+          }
+          if (cancelled) return;
+          setAppPin(true);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          console.error("Could not load secure app PIN settings:", error);
+          showToast(error instanceof Error ? error.message : "Could not load app lock settings.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLegacyAppPin("");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn, showToast]);
+
   // Edit Username Modal & Live Check State
   const [editUsernameModalOpen, setEditUsernameModalOpen] = useState(false);
   const [newUsernameInput, setNewUsernameInput] = useState("");
@@ -638,14 +710,18 @@ export function App() {
     setStored("cs_logged_in", isLoggedIn);
   }, [isLoggedIn]);
 
-  const handleDeleteAccount = async () => {
+  const handleDeleteAccount = async (confirmation: string) => {
+    if (confirmation !== "DELETE") {
+      showToast("Type DELETE exactly to confirm account removal.");
+      return;
+    }
     setIsDeletingAccount(true);
     showToast("Deleting your account…");
     try {
       const response = await fetch("/api/auth/account", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ confirmation }),
       });
       if (!response.ok) {
         const result = await response.json() as { error?: { message?: string }; message?: string };
@@ -670,6 +746,54 @@ export function App() {
       showToast(error instanceof Error ? error.message : "Could not delete your account.");
     } finally {
       setIsDeletingAccount(false);
+    }
+  };
+
+  const verifyAccountDeletionOtp = async (otp: string) => {
+    try {
+      const response = await fetch("/api/auth/account/delete-otp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ otp: otp.trim() }),
+      });
+      const result = await response.json() as { error?: { message?: string } };
+      if (!response.ok) throw new Error(result.error?.message || "Could not verify the deletion code.");
+
+      setDialogState({
+        open: true,
+        title: "Confirm permanent deletion",
+        description: "This permanently removes your account and data. Type DELETE to confirm.",
+        inputPlaceholder: "Type DELETE",
+        okLabel: "Delete permanently",
+        isDanger: true,
+        onOk: (confirmation) => void handleDeleteAccount(confirmation.trim()),
+      });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not verify the deletion code.");
+    }
+  };
+
+  const beginAccountDeletion = async () => {
+    try {
+      const response = await fetch("/api/auth/account/delete-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const result = await response.json() as { error?: { message?: string } };
+      if (!response.ok) throw new Error(result.error?.message || "Could not send an account deletion code.");
+
+      setDialogState({
+        open: true,
+        title: "Verify account deletion",
+        description: "A one-time code was sent to your registered phone. Enter it to continue.",
+        inputPlaceholder: "6-digit code",
+        inputType: "password",
+        okLabel: "Verify code",
+        onOk: (otp) => void verifyAccountDeletionOtp(otp),
+      });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not start account deletion.");
     }
   };
 
@@ -954,9 +1078,20 @@ export function App() {
       []
     )
   );
+  const [unlockedChatId, setUnlockedChatId] = useState<number | null>(null);
+  const [appPinVerifiedUntil, setAppPinVerifiedUntil] = useState(0);
+  useEffect(() => {
+    if (!appPinVerifiedUntil) return;
+    const timer = window.setTimeout(() => {
+      setUnlockedChatId(null);
+      setAppPinVerifiedUntil(0);
+    }, Math.max(0, appPinVerifiedUntil - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [appPinVerifiedUntil]);
 
   const [currentChatId, setCurrentChatId] = useState<number>(1);
   const currentChat: ChatItem = (chats.length > 0 && (chats.find((c) => c.id === currentChatId) || chats[0])) || EMPTY_CHAT;
+  const isCurrentChatRestricted = currentChat.type === "locked" && unlockedChatId !== currentChat.id;
   const currentGroupOnlineCount = currentChat.type === "group"
     ? getOnlineGroupMemberCount(currentChat.members, onlineUsersSet)
     : 0;
@@ -1175,7 +1310,9 @@ export function App() {
 
   const callIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const incomingRingCleanupRef = useRef<(() => void) | null>(null);
-  const callReminderTimeoutRef = useRef<number | null>(null);
+  const [callReminder, setCallReminder] = useState<{ callerName: string; remindAt: number } | null>(
+    () => getStored("cs_call_reminder", null)
+  );
   const currentCallIdRef = useRef<string | null>(activeCall?.callId ?? null);
   const endActiveCallRef = useRef<
     (notifyRemote?: boolean, status?: "completed" | "missed" | "declined") => void
@@ -1202,7 +1339,6 @@ export function App() {
   const [chatLockModal, setChatLockModal] = useState<{ chatId: number; chatName: string } | null>(null);
   const [chatLockPin, setChatLockPin] = useState("");
   const [chatLockError, setChatLockError] = useState(false);
-  const [unlockedChatIds, setUnlockedChatIds] = useState<Set<number>>(new Set());
 
   // Global Dialog State
   const [dialogState, setDialogState] = useState<{
@@ -1211,6 +1347,7 @@ export function App() {
     description?: string;
     inputVal?: string;
     inputPlaceholder?: string;
+    inputType?: "text" | "password";
     options?: string[];
     okLabel?: string;
     isDanger?: boolean;
@@ -2040,6 +2177,21 @@ export function App() {
 
   const normalizeConnectionIdentity = (value?: string) =>
     (value || "").trim().toLowerCase().replace(/^@/, "");
+  const findChatForCaller = (
+    candidates: ChatItem[],
+    callerUserId: string | undefined,
+    callerName: string,
+  ) => {
+    const byId = callerUserId
+      ? candidates.find((chat) => chat.peerUserId === callerUserId)
+      : undefined;
+    if (byId) return byId;
+    const callerIdentity = normalizeConnectionIdentity(callerName);
+    return candidates.find((chat) =>
+      [chat.n, chat.nick, chat.peerUsername]
+        .some((value) => normalizeConnectionIdentity(value) === callerIdentity)
+    );
+  };
   const currentUserAliases = new Set(
     [userProfile.name, userProfile.user, userProfile.email]
       .map(normalizeConnectionIdentity)
@@ -2421,9 +2573,18 @@ export function App() {
               i: name[0]?.toUpperCase() || "C",
               on: local?.on ?? 0,
               last: lastMessage?.text ? `${lastMessage.senderId === me?.id ? "You: " : ""}${lastMessage.text}` : "Chat started",
-              t: "now",
+              t: formatConversationTimestamp(
+                lastMessage?.timestamp || conversation.updatedAt,
+                new Date(lastSeenClock),
+              ),
               u: conversation.unreadCount || 0,
-              type: conversation.type === "locked" ? "locked" : conversation.type === "group" ? "group" : "dm",
+              type: conversation.isLocked || conversation.type === "locked"
+                ? "locked"
+                : conversation.type === "group" ? "group" : "dm",
+              unlockedType: conversation.type === "group" ? "group" : "dm",
+              mute: conversation.isMuted ?? local?.mute,
+              muteUntil: conversation.mutedUntil ?? local?.muteUntil,
+              accentColorId: conversation.accentColorId ?? local?.accentColorId,
               stat: conversation.type === "group"
                 ? formatGroupOnlineCount(getOnlineGroupMemberCount(conversation.members, onlineUsersSet))
                 : local?.stat ?? "Offline",
@@ -2614,6 +2775,7 @@ export function App() {
   const whiteboardSnapshotRef = useRef<string | null>(null);
   const whiteboardRestoreGenerationRef = useRef(0);
   const canvasUndoStack = useRef<ImageData[]>([]);
+  const canvasRedoStack = useRef<ImageData[]>([]);
   const isDrawing = useRef(false);
   const lastPos = useRef<[number, number]>([0, 0]);
   const whiteboardStrokeIdRef = useRef<string | null>(null);
@@ -2679,6 +2841,19 @@ export function App() {
   useEffect(() => {
     setStored("cs_chats", chats);
   }, [chats]);
+
+  useEffect(() => {
+    const expireMutedConversations = () => {
+      const now = Date.now();
+      setChats((previous) => previous.map((chat) =>
+        chat.mute && chat.muteUntil && Date.parse(chat.muteUntil) <= now
+          ? { ...chat, mute: false }
+          : chat
+      ));
+    };
+    const timer = window.setInterval(expireMutedConversations, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setStored("cs_stories", stories);
@@ -2875,31 +3050,31 @@ export function App() {
 
   useEffect(() => {
     setStored("cs_theme", currentTheme);
-    setStored("cs_accent", accentColor);
+    setStored("cs_accent", getAccentId(accentColor));
     setStored("cs_wallpaper", wallpaper);
     setStored("cs_hc", highContrast);
     setStored("cs_rm", reducedMotion);
     setStored("cs_tts", tts);
     setStored("cs_captions", captions);
-    setStored("cs_pin", appPin);
-  }, [currentTheme, accentColor, wallpaper, highContrast, reducedMotion, tts, captions, appPin]);
+  }, [currentTheme, accentColor, wallpaper, highContrast, reducedMotion, tts, captions]);
 
   // Apply Theme & Accents to documentElement
   useLayoutEffect(() => {
     const root = document.documentElement;
+    const activeAccent = getAccentColor(currentChat.accentColorId) ?? accentColor;
     if (currentTheme === "system") {
       delete root.dataset.theme;
     } else {
       root.dataset.theme = currentTheme;
     }
 
-    root.style.setProperty("--acc", accentColor);
-    root.style.setProperty("--out", accentColor);
-    root.style.setProperty("--acc2", `color-mix(in srgb, ${accentColor} 75%, #000)`);
+    root.style.setProperty("--acc", activeAccent);
+    root.style.setProperty("--out", activeAccent);
+    root.style.setProperty("--acc2", `color-mix(in srgb, ${activeAccent} 75%, #000)`);
     document.body.dataset.wp = wallpaper;
     root.classList.toggle("hc", highContrast);
     root.classList.toggle("rm", reducedMotion);
-  }, [currentTheme, accentColor, wallpaper, highContrast, reducedMotion]);
+  }, [currentTheme, accentColor, currentChat.accentColorId, wallpaper, highContrast, reducedMotion]);
 
   // Current chat ref for realtime handlers
   const currentChatRef = useRef(currentChat);
@@ -3170,8 +3345,15 @@ export function App() {
         linkPreviewDisabled: msg.linkPreviewDisabled === true,
       };
 
-      soundFx.playReceived();
-      triggerHaptic(25);
+      const incomingConversationId = String(msg.conversationId || "");
+      const incomingChat = chatsRef.current.find((chat) =>
+        (incomingConversationId && chat.conversationId === incomingConversationId) ||
+        (senderId && chat.peerUserId === senderId)
+      );
+      if (!incomingChat || !isChatMuted(incomingChat)) {
+        soundFx.playReceived();
+        triggerHaptic(25);
+      }
 
       setChats((prev) => {
         let matched = false;
@@ -3190,8 +3372,8 @@ export function App() {
             return {
               ...c,
               last: newMsg.text,
-              t: "now",
-              u: isCurrent ? 0 : (c.u || 0) + 1,
+              t: formatConversationTimestamp(new Date().toISOString(), new Date(lastSeenClock)),
+              u: isCurrent ? 0 : (c.u || 0) + (isChatMuted(c) ? 0 : 1),
               msgs: [...c.msgs, newMsg],
             };
           }
@@ -3209,7 +3391,7 @@ export function App() {
             i: chatTarget[0]!.toUpperCase(),
             on: 1,
             last: newMsg.text,
-            t: "now",
+            t: formatConversationTimestamp(new Date().toISOString(), new Date(lastSeenClock)),
             u: 1,
             type: "dm",
             stat: "Online",
@@ -3523,9 +3705,10 @@ export function App() {
       }
       const ringingCall = incomingCallRef.current;
       if (ringingCall?.callId === payload.callId) {
-        const callerChat = chatsRef.current.find((chat) =>
-          (ringingCall.callerUserId && chat.peerUserId === ringingCall.callerUserId) ||
-          normalizeConnectionIdentity(chat.n) === normalizeConnectionIdentity(ringingCall.callerName)
+        const callerChat = findChatForCaller(
+          chatsRef.current,
+          ringingCall.callerUserId,
+          ringingCall.callerName,
         );
         const saveCallRecord = persistCallRecordRef.current;
         if (saveCallRecord) {
@@ -4540,14 +4723,230 @@ export function App() {
   );
 
   // --- Handlers ---
+  const verifyAppPin = async (pin: string): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/auth/app-pin/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      if (response.ok) {
+        setAppPinVerifiedUntil(Date.now() + 5 * 60_000);
+        return true;
+      }
+      const result = await response.json() as { error?: { message?: string } };
+      if (response.status === 429) {
+        showToast(result.error?.message || "Too many incorrect PIN attempts. Try again in 30 seconds.");
+      } else if (response.status !== 401) {
+        showToast(result.error?.message || "Could not verify the app PIN.");
+      }
+      return false;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not verify the app PIN.");
+      return false;
+    }
+  };
+
+  const updateAppPin = async (newPin: string, currentPin?: string) => {
+    try {
+      const response = await fetch("/api/auth/app-pin", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newPin, ...(currentPin ? { currentPin } : {}) }),
+      });
+      const result = await response.json() as { hasPin?: boolean; error?: { message?: string } };
+      if (!response.ok) throw new Error(result.error?.message || "Could not update the app PIN.");
+      setAppPin(Boolean(result.hasPin));
+      showToast("App PIN saved securely.");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not update the app PIN.");
+    }
+  };
+
+  const promptForNewAppPin = (currentPin?: string) => {
+    setDialogState({
+      open: true,
+      title: appPin ? "Change App PIN" : "Set App PIN",
+      description: "Choose a new 4-digit PIN. It will be stored securely on the server.",
+      inputPlaceholder: "4-digit PIN",
+      inputType: "password",
+      okLabel: "Save PIN",
+      onOk: (pin) => {
+        if (!/^\d{4}$/.test(pin.trim())) {
+          showToast("PIN must contain exactly 4 digits.");
+          return;
+        }
+        void updateAppPin(pin.trim(), currentPin);
+      },
+    });
+  };
+
+  const promptToChangeAppPin = () => {
+    if (!appPin) {
+      promptForNewAppPin();
+      return;
+    }
+    setDialogState({
+      open: true,
+      title: "Verify current PIN",
+      description: "Enter your current PIN before changing it.",
+      inputPlaceholder: "Current 4-digit PIN",
+      inputType: "password",
+      okLabel: "Continue",
+      onOk: (currentPin) => {
+        if (!/^\d{4}$/.test(currentPin.trim())) {
+          showToast("Enter your current 4-digit PIN.");
+          return;
+        }
+        promptForNewAppPin(currentPin.trim());
+      },
+    });
+  };
+
+  const promptToRemoveAppPin = () => {
+    if (chats.some((chat) => chat.type === "locked")) {
+      showToast("Unlock all PIN-protected conversations before removing your PIN.");
+      return;
+    }
+    setDialogState({
+      open: true,
+      title: "Remove App PIN",
+      description: "Enter your current PIN to remove app protection.",
+      inputPlaceholder: "Current 4-digit PIN",
+      inputType: "password",
+      okLabel: "Remove PIN",
+      isDanger: true,
+      onOk: (pin) => {
+        void (async () => {
+          try {
+            const response = await fetch("/api/auth/app-pin", {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ pin: pin.trim() }),
+            });
+            const result = await response.json() as { hasPin?: boolean; error?: { message?: string } };
+            if (!response.ok) throw new Error(result.error?.message || "Could not remove the app PIN.");
+            setAppPin(Boolean(result.hasPin));
+            showToast("App PIN removed.");
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : "Could not remove the app PIN.");
+          }
+        })();
+      },
+    });
+  };
+
+  const updateConversationLock = async (chat: ChatItem, isLocked: boolean) => {
+    if (!chat.conversationId) {
+      showToast("This chat is not connected to a saved conversation.");
+      return;
+    }
+    try {
+      const response = await fetch(`/api/conversations/${encodeURIComponent(chat.conversationId)}/lock`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isLocked }),
+      });
+      const result = await response.json() as { isLocked?: boolean; error?: { message?: string } };
+      if (!response.ok || typeof result.isLocked !== "boolean") {
+        throw new Error(result.error?.message || "Could not update this chat's lock.");
+      }
+      setChats((previous) => previous.map((item) => item.id === chat.id
+        ? {
+            ...item,
+            type: result.isLocked ? "locked" : (item.unlockedType ?? (item.type === "group" ? "group" : "dm")),
+            unlockedType: item.type === "locked" ? item.unlockedType ?? "dm" : item.type,
+          }
+        : item));
+      if (result.isLocked) setUnlockedChatId(null);
+      showToast(result.isLocked ? "Chat locked with PIN" : "Chat unlocked");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not update this chat's lock.");
+    }
+  };
+
+  const toggleCurrentChatLock = () => {
+    if (currentChat.type === "locked") {
+      setDialogState({
+        open: true,
+        title: "Unlock chat",
+        description: "Enter your current app PIN to remove this chat lock.",
+        inputPlaceholder: "Current 4-digit PIN",
+        inputType: "password",
+        okLabel: "Verify and unlock",
+        onOk: (pin) => {
+          void verifyAppPin(pin.trim()).then((verified) => {
+            if (verified) void updateConversationLock(currentChat, false);
+          });
+        },
+      });
+      return;
+    }
+    if (!appPin) {
+      showToast("Set an app PIN before locking chats.");
+      promptToChangeAppPin();
+      return;
+    }
+    void updateConversationLock(currentChat, true);
+  };
+
+  const updateConversationMute = async (chat: ChatItem, isMuted: boolean) => {
+    if (!chat.conversationId) {
+      showToast("This chat is not connected to a saved conversation.");
+      return;
+    }
+    try {
+      const response = await fetch(`/api/conversations/${encodeURIComponent(chat.conversationId)}/preferences`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isMuted, mutedUntil: null }),
+      });
+      const result = await response.json() as { isMuted?: boolean; error?: { message?: string } };
+      if (!response.ok || typeof result.isMuted !== "boolean") {
+        throw new Error(result.error?.message || "Could not update mute settings.");
+      }
+      setChats((previous) => previous.map((item) =>
+        item.id === chat.id ? { ...item, mute: result.isMuted, muteUntil: undefined } : item
+      ));
+      showToast(result.isMuted ? "Messages muted" : "Messages unmuted");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not update mute settings.");
+    }
+  };
+
+  const updateConversationAccent = async (chat: ChatItem, color: string) => {
+    if (!chat.conversationId) {
+      showToast("This chat is not connected to a saved conversation.");
+      return;
+    }
+    const accentColorId = getAccentId(color);
+    try {
+      const response = await fetch(`/api/conversations/${encodeURIComponent(chat.conversationId)}/preferences`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accentColorId }),
+      });
+      const result = await response.json() as { accentColorId?: string | null; error?: { message?: string } };
+      if (!response.ok || result.accentColorId !== accentColorId) {
+        throw new Error(result.error?.message || "Could not save this chat's accent color.");
+      }
+      setChats((previous) => previous.map((item) =>
+        item.id === chat.id ? { ...item, accentColorId } : item
+      ));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not save this chat's accent color.");
+    }
+  };
+
   const handleSelectChat = (chat: ChatItem) => {
-    if (chat.type === "locked" && !unlockedChatIds.has(chat.id)) {
+    if (chat.type === "locked") {
       setChatLockModal({ chatId: chat.id, chatName: chat.nick || chat.n });
       setChatLockPin("");
       setChatLockError(false);
       return;
     }
 
+    setUnlockedChatId(null);
     setCurrentChatId(chat.id);
     setChats((prev) => prev.map((c) => (c.id === chat.id ? { ...c, u: 0 } : c)));
     setMobileChatOpen(true);
@@ -4560,16 +4959,19 @@ export function App() {
     setChatLockPin(nextPin);
 
     if (nextPin.length === 4) {
-      if (nextPin === appPin) {
+      const target = chatLockModal;
+      void verifyAppPin(nextPin).then((verified) => {
+        if (verified) {
         soundFx.playCallConnect();
         triggerHaptic(25);
-        setUnlockedChatIds((prev) => new Set([...prev, chatLockModal.chatId]));
-        setCurrentChatId(chatLockModal.chatId);
-        setChats((prev) => prev.map((c) => (c.id === chatLockModal.chatId ? { ...c, u: 0 } : c)));
+        setUnlockedChatId(target.chatId);
+        setCurrentChatId(target.chatId);
+        setChats((prev) => prev.map((c) => (c.id === target.chatId ? { ...c, u: 0 } : c)));
         setMobileChatOpen(true);
         setChatLockModal(null);
         showToast("Chat unlocked");
-      } else {
+          return;
+        }
         soundFx.playCallEnd();
         triggerHaptic([40, 60, 40]);
         setChatLockError(true);
@@ -4577,7 +4979,7 @@ export function App() {
           setChatLockPin("");
           setChatLockError(false);
         }, 550);
-      }
+      });
     }
   };
 
@@ -4869,19 +5271,26 @@ export function App() {
     setReplyToText(null);
     setInputText("");
 
-    setChats((prev) =>
-      prev.map((c) => {
+    setChats((prev) => {
+      const next = prev.map((c) => {
         if (c.id === currentChat.id) {
           return {
             ...c,
             last: "You: " + (text || (messageFields.image ? "Photo" : "Attachment")),
-            t: "now",
+            t: formatConversationTimestamp(new Date().toISOString(), new Date(lastSeenClock)),
             msgs: [...c.msgs, newMsg],
           };
         }
         return c;
-      })
-    );
+      });
+      const updatedChatIndex = next.findIndex((chat) => chat.id === currentChat.id);
+      if (updatedChatIndex <= 0) return next;
+      return [
+        next[updatedChatIndex]!,
+        ...next.slice(0, updatedChatIndex),
+        ...next.slice(updatedChatIndex + 1),
+      ];
+    });
 
     if (isOffline) {
       if (audioBlob || imageFile) {
@@ -5773,10 +6182,7 @@ export function App() {
           ]
         : [],
     );
-    const callerChat = chats.find((chat) =>
-      (incomingCall.callerUserId && chat.peerUserId === incomingCall.callerUserId) ||
-      normalizeConnectionIdentity(chat.n) === normalizeConnectionIdentity(incomingCall.callerName)
-    );
+    const callerChat = findChatForCaller(chats, incomingCall.callerUserId, incomingCall.callerName);
     setActiveCall({
       callId: incomingCall.callId,
       name: incomingCall.callerName,
@@ -5813,10 +6219,7 @@ export function App() {
     setCallParticipants([]);
     incomingCallRef.current = null;
     finalizedCallIdRef.current = incomingCall.callId;
-    const callerChat = chats.find((chat) =>
-      (incomingCall.callerUserId && chat.peerUserId === incomingCall.callerUserId) ||
-      normalizeConnectionIdentity(chat.n) === normalizeConnectionIdentity(incomingCall.callerName)
-    );
+    const callerChat = findChatForCaller(chats, incomingCall.callerUserId, incomingCall.callerName);
     void persistCallRecord({
       callId: incomingCall.callId,
       peerName: incomingCall.callerName,
@@ -5838,14 +6241,13 @@ export function App() {
 
   const handleMessageIncomingCaller = () => {
     if (!incomingCall) return;
-    const callerChat = chats.find((chat) =>
-      chat.type !== "locked" && (
-        (incomingCall.callerUserId && chat.peerUserId === incomingCall.callerUserId) ||
-        normalizeConnectionIdentity(chat.n) === normalizeConnectionIdentity(incomingCall.callerName)
-      )
-    );
+    const callerChat = findChatForCaller(chats, incomingCall.callerUserId, incomingCall.callerName);
     if (!callerChat) {
       showToast("No conversation is available for this caller.");
+      return;
+    }
+    if (callerChat.type === "locked") {
+      showToast("Unlock this chat before messaging the caller.");
       return;
     }
 
@@ -5854,25 +6256,51 @@ export function App() {
     handleSelectChat(callerChat);
   };
 
+  const handleQuickReplyToIncomingCaller = (text: string) => {
+    if (!incomingCall) return;
+    const callerChat = chats.find((chat) =>
+      (incomingCall.callerUserId && chat.peerUserId === incomingCall.callerUserId) ||
+      normalizeConnectionIdentity(chat.n) === normalizeConnectionIdentity(incomingCall.callerName)
+    );
+    if (!callerChat) {
+      showToast("No conversation is available for this caller.");
+      return;
+    }
+    if (callerChat.type === "locked") {
+      showToast("Unlock this chat before messaging the caller.");
+      return;
+    }
+
+    handleDeclineIncomingCall();
+    setActiveTab("chats");
+    handleSelectChat(callerChat);
+    setInputText(text);
+    showToast("Quick reply added to the message box.");
+  };
+
   const handleRemindMe = () => {
     if (!incomingCall) return;
     const callerName = incomingCall.callerName;
     handleDeclineIncomingCall();
-    if (callReminderTimeoutRef.current !== null) {
-      window.clearTimeout(callReminderTimeoutRef.current);
-    }
-    showToast(`I'll remind you to call ${callerName} in 5 minutes while this app is open.`);
-    callReminderTimeoutRef.current = window.setTimeout(() => {
-      callReminderTimeoutRef.current = null;
-      showToast(`Reminder: call ${callerName} back.`);
-    }, 5 * 60 * 1000);
+    setCallReminder({ callerName, remindAt: Date.now() + 5 * 60 * 1000 });
+    showToast(`I'll remind you to call ${callerName} back in 5 minutes.`);
   };
 
-  useEffect(() => () => {
-    if (callReminderTimeoutRef.current !== null) {
-      window.clearTimeout(callReminderTimeoutRef.current);
-    }
-  }, []);
+  useEffect(() => {
+    setStored("cs_call_reminder", callReminder);
+  }, [callReminder]);
+
+  useEffect(() => {
+    if (!callReminder) return;
+    const timer = window.setTimeout(() => {
+      showToast(`Reminder: call ${callReminder.callerName} back.`);
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification("Call reminder", { body: `Call ${callReminder.callerName} back.` });
+      }
+      setCallReminder(null);
+    }, Math.max(0, callReminder.remindAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [callReminder, showToast]);
 
   const callTimeoutRef = useRef<any>(null);
 
@@ -6104,6 +6532,7 @@ export function App() {
       if (ctx) {
         canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
         if (canvasUndoStack.current.length > 20) canvasUndoStack.current.shift();
+        canvasRedoStack.current = [];
       }
     }
     drawStroke(pt[0], pt[1]);
@@ -6142,7 +6571,22 @@ export function App() {
     const ctx = c.getContext("2d");
     const prev = canvasUndoStack.current.pop();
     if (ctx && prev) {
+      canvasRedoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
+      if (canvasRedoStack.current.length > 20) canvasRedoStack.current.shift();
       ctx.putImageData(prev, 0, 0);
+      publishWhiteboardSnapshot(c);
+    }
+  };
+
+  const handleRedoCanvas = () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    const next = canvasRedoStack.current.pop();
+    if (ctx && next) {
+      canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
+      if (canvasUndoStack.current.length > 20) canvasUndoStack.current.shift();
+      ctx.putImageData(next, 0, 0);
       publishWhiteboardSnapshot(c);
     }
   };
@@ -6153,6 +6597,8 @@ export function App() {
     const ctx = c.getContext("2d");
     if (ctx) {
       canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
+      if (canvasUndoStack.current.length > 20) canvasUndoStack.current.shift();
+      canvasRedoStack.current = [];
       ctx.clearRect(0, 0, c.width, c.height);
       clearPersistedWhiteboard();
       updateWhiteboardSnapshot(null);
@@ -7005,19 +7451,20 @@ export function App() {
     soundFx.playDtmf(digit);
 
     if (nextPin.length === 4) {
-      if (nextPin === appPin) {
-        setIsAppLocked(false);
-        setPinEntry("");
-        setPinError(false);
-        showToast("App unlocked");
-      } else {
+      void verifyAppPin(nextPin).then((verified) => {
+        if (verified) {
+          setIsAppLocked(false);
+          setPinEntry("");
+          setPinError(false);
+          showToast("App unlocked");
+          return;
+        }
         setPinError(true);
         setTimeout(() => {
           setPinEntry("");
           setPinError(false);
-          showToast("Incorrect PIN");
         }, 500);
-      }
+      });
     }
   };
 
@@ -7026,11 +7473,11 @@ export function App() {
     .filter((c) => {
       const q = searchQuery.toLowerCase();
       const matchName = (c.nick || c.n).toLowerCase().includes(q);
-      const matchLast = c.last.toLowerCase().includes(q);
+      const matchLast = c.type !== "locked" && c.last.toLowerCase().includes(q);
       return matchName || matchLast;
     })
     .filter((c) => {
-      if (chatFilter === "unread") return c.u > 0;
+      if (chatFilter === "unread") return c.type !== "locked" && c.u > 0;
       if (chatFilter === "groups") return c.type === "group";
       if (chatFilter === "locked") return c.type === "locked";
       return true;
@@ -7249,6 +7696,13 @@ export function App() {
         <button
           className="nav"
           onClick={() => {
+            if (!appPin) {
+              showToast("Set an app PIN before locking the app.");
+              setActiveTab("settings");
+              setSettingsSection("sec");
+              setSettingsDetailOpen(true);
+              return;
+            }
             setIsAppLocked(true);
             setPinEntry("");
           }}
@@ -7468,16 +7922,18 @@ export function App() {
                       <b className={`rn ${c.u ? "bold" : ""}`}>{c.nick || c.n}</b>
                       <small>{c.t}</small>
                     </div>
-                    <div className={`sub ${c.u ? "bold" : ""}`}>
+                    <div className={`sub ${c.type !== "locked" && c.u ? "bold" : ""}`}>
                       {c.type === "locked" && "🔒 "}
-                      <span className={`ell ${typingConversationIds.has(String(c.conversationId || c.id)) ? "typing-preview" : ""}`}>
-                        {c.blocked ? "Blocked" : typingConversationIds.has(String(c.conversationId || c.id)) ? "typing…" : c.last}
+                      <span className={`ell ${c.type !== "locked" && typingConversationIds.has(String(c.conversationId || c.id)) ? "typing-preview" : ""}`}>
+                        {c.type === "locked" ? "Locked chat" : c.blocked ? "Blocked" : typingConversationIds.has(String(c.conversationId || c.id)) ? "typing…" : c.last}
                       </span>
-                      <span>· {c.t}</span>
+                      {c.type !== "locked" && <span>· {c.t}</span>}
                     </div>
                   </div>
                   {c.mute && <span className="mu" aria-label="Muted">🔕</span>}
-                  {c.u > 0 && (c.mute ? <i className="ud" /> : <span className="unread">{c.u}</span>)}
+                  {c.type !== "locked" && c.u > 0 && !isChatMuted(c) && (
+                    <span className="unread">{c.u}</span>
+                  )}
                 </button>
               );
             })
@@ -7520,6 +7976,27 @@ export function App() {
               }}
             >
               + Start New Chat
+            </button>
+          </div>
+        ) : isCurrentChatRestricted ? (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, textAlign: "center" }}>
+            <div style={{ width: 64, height: 64, borderRadius: "50%", background: "color-mix(in srgb, var(--acc) 14%, transparent)", display: "grid", placeItems: "center", fontSize: 28, marginBottom: 16 }}>
+              🔒
+            </div>
+            <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 8 }}>Chat locked</h2>
+            <p style={{ color: "var(--mut)", marginBottom: 18 }}>Enter your app PIN to view this conversation.</p>
+            <button
+              className="btn pri"
+              onClick={() => {
+                setChatLockModal({ chatId: currentChat.id, chatName: currentChat.nick || currentChat.n });
+                setChatLockPin("");
+                setChatLockError(false);
+              }}
+            >
+              Unlock chat
+            </button>
+            <button className="btn ghost" style={{ marginTop: 10 }} onClick={() => setMobileChatOpen(false)}>
+              Back to chats
             </button>
           </div>
         ) : (
@@ -8267,7 +8744,7 @@ export function App() {
       </main>
 
       {/* ===== Right Details / Info Panel ===== */}
-      <aside className="info glass" aria-label="Chat details">
+      <aside className="info glass" aria-label="Chat details" hidden={isCurrentChatRestricted}>
         {/* Top Navigation Bar with Back & Close Button */}
         <div
           className="info-header"
@@ -8654,17 +9131,9 @@ export function App() {
             </span>
             <button
               className={`sw2 ${currentChat.type === "locked" ? "on" : ""}`}
-              onClick={() => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id === currentChat.id
-                      ? { ...c, type: c.type === "locked" ? "dm" : "locked" }
-                      : c
-                  )
-                );
-                showToast(currentChat.type === "locked" ? "Chat unlocked" : "Chat locked with PIN");
-              }}
+              onClick={toggleCurrentChatLock}
               aria-label="Lock this chat"
+              aria-pressed={currentChat.type === "locked"}
             />
           </div>
           <div className="tg">
@@ -8676,15 +9145,9 @@ export function App() {
             </span>
             <button
               className={`sw2 ${currentChat.mute ? "on" : ""}`}
-              onClick={() => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id === currentChat.id ? { ...c, mute: !c.mute } : c
-                  )
-                );
-                showToast(currentChat.mute ? "Messages unmuted" : "Messages muted");
-              }}
+              onClick={() => void updateConversationMute(currentChat, !currentChat.mute)}
               aria-label="Mute messages"
+              aria-pressed={Boolean(currentChat.mute)}
             />
           </div>
         </div>
@@ -8696,8 +9159,8 @@ export function App() {
               <button
                 key={color}
                 style={{ background: color }}
-                className={accentColor === color ? "on" : ""}
-                onClick={() => setAccentColor(color)}
+                className={(getAccentColor(currentChat.accentColorId) ?? accentColor) === color ? "on" : ""}
+                onClick={() => void updateConversationAccent(currentChat, color)}
                 aria-label={`Accent ${color}`}
               />
             ))}
@@ -9714,6 +10177,7 @@ export function App() {
                   />
 
                   <button onClick={handleUndoCanvas}>↶ Undo</button>
+                  <button onClick={handleRedoCanvas}>↷ Redo</button>
                   <button onClick={handleAddStickyCard}>＋ Card</button>
                   <button onClick={handleClearCanvas}>Clear</button>
                   <button onClick={handleExportCanvas}>Export PNG</button>
@@ -10257,16 +10721,7 @@ export function App() {
                       </span>
                       <button
                         className="btn bad"
-                        onClick={() => {
-                          setDialogState({
-                            open: true,
-                            title: "Delete Account Permanently?",
-                            description: "This permanently deletes your account, messages, connections, and sessions. This cannot be undone.",
-                            okLabel: "Delete account",
-                            isDanger: true,
-                            onOk: () => void handleDeleteAccount(),
-                          });
-                        }}
+                        onClick={() => void beginAccountDeletion()}
                         disabled={isDeletingAccount}
                       >
                         {isDeletingAccount ? "Deleting…" : "Delete account"}
@@ -10338,36 +10793,27 @@ export function App() {
                     <div className="tg">
                       <span>
                         App PIN lock
-                        <small className="d">Current PIN: {appPin}</small>
+                        <small className="d">{appPin ? "PIN protection is active." : "No app PIN is set."}</small>
                       </span>
                       <button
                         className="btn ghost"
-                        onClick={() => {
-                          setDialogState({
-                            open: true,
-                            title: "Change App PIN",
-                            description: "Enter a new 4-digit PIN for your app lock:",
-                            inputPlaceholder: "4-digit PIN",
-                            okLabel: "Save PIN",
-                            onOk: (p) => {
-                              if (p.trim().length >= 4) {
-                                setAppPin(p.trim().slice(0, 4));
-                                showToast("New PIN saved successfully");
-                              } else {
-                                showToast("PIN must be 4 digits");
-                              }
-                            },
-                          });
-                        }}
+                        onClick={promptToChangeAppPin}
                       >
-                        Change PIN
+                        {appPin ? "Change PIN" : "Set PIN"}
                       </button>
                     </div>
+                    {appPin && (
+                      <div className="tg">
+                        <span>Remove app PIN</span>
+                        <button className="btn ghost" onClick={promptToRemoveAppPin}>Remove PIN</button>
+                      </div>
+                    )}
 
                     <div className="tg">
                       <span>Lock app now</span>
                       <button
                         className="btn"
+                        disabled={!appPin}
                         onClick={() => {
                           setIsAppLocked(true);
                           setPinEntry("");
@@ -11851,6 +12297,7 @@ export function App() {
             {(dialogState.inputVal !== undefined || dialogState.inputPlaceholder !== undefined) && (
               <input
                 className="dgi"
+                type={dialogState.inputType ?? "text"}
                 defaultValue={dialogState.inputVal || ""}
                 placeholder={dialogState.inputPlaceholder}
                 autoFocus
@@ -12300,6 +12747,17 @@ export function App() {
                 <Clock3 size={15} />
                 <span>Remind me</span>
               </button>
+            </div>
+            <div className="incoming-call-quick-replies" aria-label="Quick replies">
+              {["Can't talk now", "I'll call you back", "Call me later"].map((reply) => (
+                <button
+                  key={reply}
+                  type="button"
+                  onClick={() => handleQuickReplyToIncomingCaller(reply)}
+                >
+                  {reply}
+                </button>
+              ))}
             </div>
           </section>
         </div>

@@ -6,7 +6,11 @@ import { z } from "zod";
 import type { AppLogger } from "./logger.js";
 import type { ScheduledMessagePayload } from "./scheduledMessages.js";
 import { PredictiveCallRecoveryEstimator } from "../../../src/call-recovery/risk-estimator.mjs";
-import { resolveSessionUserId, SESSION_COOKIE_NAME } from "./auth.js";
+import {
+  hasActiveAppPinGrant,
+  resolveSessionUserId,
+  SESSION_COOKIE_NAME,
+} from "./auth.js";
 import { areUsersConnected } from "./connections.js";
 import { persistMessageReaction } from "./messageReactions.js";
 import {
@@ -25,6 +29,7 @@ export type RealtimeClient = {
   displayName?: string;
   avatar?: string;
   phone?: string;
+  sessionToken?: string;
   currentRoom?: string;
 };
 
@@ -47,6 +52,7 @@ export function createRealtimeGateway(
 ) {
   const attachmentStorage = providedAttachmentStorage ?? createR2AttachmentStorage();
   const sessionByRequest = new WeakMap<object, Promise<string | null>>();
+  const sessionTokenByRequest = new WeakMap<object, string>();
   const wss = new WebSocketServer({
     server,
     path: "/ws",
@@ -58,6 +64,7 @@ export function createRealtimeGateway(
           .map((cookie) => cookie.trim())
           .find((cookie) => cookie.startsWith(`${SESSION_COOKIE_NAME}=`))
           ?.slice(SESSION_COOKIE_NAME.length + 1);
+        if (token) sessionTokenByRequest.set(info.req, token);
         const session = resolveSessionUserId(database, token);
         sessionByRequest.set(info.req, session);
         void session.then(
@@ -576,8 +583,8 @@ export function createRealtimeGateway(
       };
     }
 
-    const membership = await database.query<{ user_id: string; type: string }>(
-      `SELECT member.user_id, conversation.type
+    const membership = await database.query<{ user_id: string; type: string; is_locked: boolean }>(
+      `SELECT member.user_id, member.is_locked, conversation.type
        FROM app_conversation_members member
        JOIN app_conversations conversation ON conversation.id = member.conversation_id
        WHERE member.conversation_id = $1`,
@@ -604,6 +611,11 @@ export function createRealtimeGateway(
         memberIds.has(client.userId) &&
         client.ws.readyState === WebSocket.OPEN
       ) {
+          const recipientMembership = membership.rows.find((member) => member.user_id === client.userId);
+          if (
+            recipientMembership?.is_locked &&
+            !(await hasActiveAppPinGrant(database, client.sessionToken))
+          ) continue;
         recipientDeliveredCount++;
         deliveredUserIds.add(client.userId);
         const outgoingMessage = client.userId === selfEchoUserId
@@ -680,18 +692,25 @@ export function createRealtimeGateway(
         "",
       );
       if (notifyPushToUser) {
-        const recipients = await database.query<{ user_id: string; conversation_name: string }>(
-          `SELECT member.user_id, conversation.name AS conversation_name
+        const recipients = await database.query<{
+          user_id: string;
+          conversation_name: string;
+          is_locked: boolean;
+          is_muted: boolean;
+        }>(
+          `SELECT member.user_id, conversation.name AS conversation_name, member.is_locked,
+                  member.is_muted AND (member.muted_until IS NULL OR member.muted_until > now()) AS is_muted
            FROM app_conversation_members member
            JOIN app_conversations conversation ON conversation.id = member.conversation_id
            WHERE member.conversation_id = $1 AND member.user_id <> $2`,
           [message.conversationId, message.senderId],
         );
         for (const recipient of recipients.rows) {
+          if (recipient.is_muted) continue;
           void notifyPushToUser(recipient.user_id, {
             type: "message",
-            title: recipient.conversation_name || message.senderName || "New message",
-            body: message.text.slice(0, 240),
+            title: recipient.is_locked ? "Locked chat" : recipient.conversation_name || message.senderName || "New message",
+            body: recipient.is_locked ? "New message in a locked chat" : message.text.slice(0, 240),
             url: `/?conversation=${encodeURIComponent(message.conversationId)}`,
             conversationId: message.conversationId,
             tag: `msg-${message.conversationId}`,
@@ -763,10 +782,12 @@ export function createRealtimeGateway(
 
   wss.on("connection", (ws, req) => {
     const clientId = `client_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const sessionToken = sessionTokenByRequest.get(req);
     const client: RealtimeClient = {
       id: clientId,
       ws,
       isAlive: true,
+      ...(sessionToken ? { sessionToken } : {}),
     };
     clients.set(clientId, client);
 

@@ -8520,7 +8520,7 @@ export function App() {
 
         {/* Rows List */}
         <div className="rows">
-          {isConversationListLoading && chats.length === 0 ? (
+          {isConversationListLoading ? (
             <div className="conversation-skeletons" role="status" aria-label="Loading conversations">
               {Array.from({ length: 6 }, (_, index) => (
                 <div className="conversation-skeleton-row" key={index} aria-hidden="true">

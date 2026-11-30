@@ -46,6 +46,12 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes("node_modules/pdfjs-dist/")) {
+            return "vendor-pdfjs";
+          }
+          if (id.includes("node_modules/pdf-lib/")) {
+            return "vendor-pdf-lib";
+          }
           if (id.includes("node_modules/react/") || id.includes("node_modules/react-dom/")) {
             return "vendor-react";
           }

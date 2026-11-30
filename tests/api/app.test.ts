@@ -11,6 +11,7 @@ import type { Pool } from "pg";
 import pino from "pino";
 import { createApp } from "../../apps/api/src/app.js";
 import { SESSION_COOKIE_NAME } from "../../apps/api/src/auth.js";
+import type { DocumentAnnotation } from "../../apps/api/src/conversations.js";
 import type { LinkPreviewFetcher } from "../../apps/api/src/linkPreviews.js";
 import type { R2AttachmentStorage } from "../../apps/api/src/objectStorage.js";
 
@@ -35,6 +36,11 @@ async function withServer(
       userId: string;
       emoji: string;
       isReacting: boolean;
+    }) => Promise<void>;
+    notifyDocumentAnnotation?: (payload: {
+      conversationId: string;
+      attachmentId: string;
+      annotation: DocumentAnnotation;
     }) => Promise<void>;
     pushDelivery?: { isConfigured: boolean; publicKey: string | null };
     attachmentStorage?: R2AttachmentStorage;
@@ -2211,6 +2217,119 @@ test("streams attachments larger than 10 MB to storage and serves them to conver
     assert.equal(download.headers.get("content-length"), String(payload.length));
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), payload);
   }, { attachmentStorage: storage });
+});
+
+test("document annotations are conversation-scoped, persisted, and broadcast to members", async () => {
+  const sessionToken = randomBytes(32).toString("base64url");
+  const userId = "00000000-0000-4000-8000-000000000011";
+  const conversationId = "00000000-0000-4000-8000-000000000012";
+  const attachmentId = "00000000-0000-4000-8000-000000000013";
+  const annotationId = "00000000-0000-4000-8000-000000000014";
+  const messageId = "00000000-0000-4000-8000-000000000015";
+  let documentMessageId: string | null = messageId;
+  const savedAnnotations: Array<Record<string, unknown>> = [];
+  const broadcasts: Array<{
+    conversationId: string;
+    attachmentId: string;
+    annotation: DocumentAnnotation;
+  }> = [];
+  const database = {
+    query: async (sql: string, values: unknown[] = []) => {
+      if (sql.includes("SELECT user_id FROM app_sessions")) {
+        return { rows: [{ user_id: userId }] };
+      }
+      if (sql.includes("SELECT own.is_locked FROM app_conversation_members own")) {
+        return { rows: [{ is_locked: false }] };
+      }
+      if (sql.includes("jsonb_array_elements") && sql.includes("app_messages")) {
+        return { rows: documentMessageId ? [{ message_id: documentMessageId }] : [] };
+      }
+      if (sql.includes("WITH inserted AS") && sql.includes("app_document_annotations")) {
+        const [id, _conversationId, _messageId, _attachmentId, pageNumber, kind, x, y, width, height, text, color, authorId] = values;
+        const row = {
+          id,
+          page_number: pageNumber,
+          kind,
+          x,
+          y,
+          width,
+          height,
+          text,
+          color,
+          author_id: authorId,
+          author_name: "Annotator",
+          created_at: new Date("2026-11-30T00:00:00.000Z"),
+        };
+        savedAnnotations.push(row);
+        return { rows: [row] };
+      }
+      if (sql.includes("FROM app_document_annotations annotation")) {
+        return { rows: savedAnnotations };
+      }
+      throw new Error(`Unexpected document annotation query: ${sql}`);
+    },
+  } as unknown as Pool;
+
+  await withServer(
+    database,
+    async (baseUrl) => {
+      const headers = {
+        "content-type": "application/json",
+        cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`,
+      };
+      const payload = {
+        id: annotationId,
+        pageNumber: 1,
+        kind: "comment",
+        x: 0.25,
+        y: 0.35,
+        width: 0,
+        height: 0,
+        text: "Review this paragraph",
+        color: "#e0527a",
+      };
+      const createResponse = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,
+        { method: "POST", headers, body: JSON.stringify(payload) },
+      );
+      assert.equal(createResponse.status, 201);
+      const created = await createResponse.json() as { annotation: DocumentAnnotation };
+      assert.equal(created.annotation.id, annotationId);
+      assert.equal(created.annotation.authorName, "Annotator");
+      assert.equal(broadcasts.length, 1);
+      assert.equal(broadcasts[0]?.annotation.text, "Review this paragraph");
+
+      const listResponse = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,
+        { headers },
+      );
+      assert.equal(listResponse.status, 200);
+      const listed = await listResponse.json() as { annotations: DocumentAnnotation[] };
+      assert.deepEqual(listed.annotations.map((annotation) => annotation.id), [annotationId]);
+
+      const invalidResponse = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...payload, id: randomBytes(16).toString("hex"), x: 0.9, width: 0.2 }),
+        },
+      );
+      assert.equal(invalidResponse.status, 400);
+
+      documentMessageId = null;
+      const missingDocumentResponse = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,
+        { headers },
+      );
+      assert.equal(missingDocumentResponse.status, 404);
+    },
+    {
+      notifyDocumentAnnotation: async (payload) => {
+        broadcasts.push(payload);
+      },
+    },
+  );
 });
 
 test("deleting a message removes its R2 object and broadcasts deletion after database removal", async () => {

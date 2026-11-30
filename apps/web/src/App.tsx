@@ -52,6 +52,8 @@ import type {
   User,
 } from "./services/types.js";
 
+const DocumentViewer = React.lazy(() => import("./components/DocumentViewer.js"));
+
 // --- Types ---
 export type TabType = "chats" | "calls" | "people" | "spaces" | "workspace" | "games" | "settings";
 
@@ -91,13 +93,26 @@ export interface ChatMessage {
   isDeleted?: boolean;
 }
 
+type DocumentViewerTarget = {
+  conversationId: string;
+  attachmentId: string;
+  url: string;
+  fileName: string;
+};
+
 function formatFileSize(sizeBytes: number): string {
   if (sizeBytes >= 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
   if (sizeBytes >= 1024) return `${Math.round(sizeBytes / 1024)} KB`;
   return `${sizeBytes} B`;
 }
 
-function DocumentAttachmentCard({ doc }: { doc: NonNullable<ChatMessage["doc"]> }) {
+function DocumentAttachmentCard({
+  doc,
+  onPreviewPdf,
+}: {
+  doc: NonNullable<ChatMessage["doc"]>;
+  onPreviewPdf?: (doc: NonNullable<ChatMessage["doc"]>) => void;
+}) {
   const contents = (
     <>
       <span style={{ fontSize: 20 }}>📄</span>
@@ -110,6 +125,22 @@ function DocumentAttachmentCard({ doc }: { doc: NonNullable<ChatMessage["doc"]> 
       <span style={{ fontSize: 18 }} aria-hidden="true">↗</span>
     </>
   );
+
+  if (doc.dataUrl && doc.name.toLowerCase().endsWith(".pdf") && onPreviewPdf) {
+    return (
+      <button
+        type="button"
+        className="m-doc m-doc-button"
+        aria-label={`Preview PDF ${doc.name}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onPreviewPdf(doc);
+        }}
+      >
+        {contents}
+      </button>
+    );
+  }
 
   return doc.dataUrl ? (
     <a
@@ -1385,6 +1416,7 @@ export function App() {
 
   // Lightbox Image Preview
   const [lightboxImg, setLightboxImg] = useState<{ url: string; name?: string } | string | null>(null);
+  const [documentPreview, setDocumentPreview] = useState<DocumentViewerTarget | null>(null);
 
   useEffect(() => {
     if (!lightboxImg) return;
@@ -6131,6 +6163,25 @@ export function App() {
     e.target.value = "";
   };
 
+  const openDocumentPreview = (doc: NonNullable<ChatMessage["doc"]>) => {
+    const url = doc.dataUrl;
+    if (!url) {
+      showToast("This PDF cannot be opened in the document viewer.");
+      return;
+    }
+    const route = /^\/api\/conversations\/([^/]+)\/attachments\/([0-9a-f-]{36})$/i.exec(url);
+    if (!route?.[1] || !route[2]) {
+      showToast("This PDF cannot be opened in the document viewer.");
+      return;
+    }
+    setDocumentPreview({
+      conversationId: decodeURIComponent(route[1]),
+      attachmentId: route[2],
+      url,
+      fileName: doc.name,
+    });
+  };
+
   // Document Attachment Picker
   const handleSelectDoc = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -8526,7 +8577,7 @@ export function App() {
 
                   {/* Document Attachment */}
                   {m.doc && (
-                    <DocumentAttachmentCard doc={m.doc} />
+                    <DocumentAttachmentCard doc={m.doc} onPreviewPdf={openDocumentPreview} />
                   )}
 
                   {/* Contact Card */}
@@ -13398,6 +13449,35 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {documentPreview && (
+        <React.Suspense
+          fallback={
+            <div
+              role="status"
+              style={{
+                position: "fixed",
+                inset: 0,
+                zIndex: 220,
+                display: "grid",
+                placeItems: "center",
+                background: "var(--bg)",
+                color: "var(--fg)",
+              }}
+            >
+              Opening PDF viewer…
+            </div>
+          }
+        >
+          <DocumentViewer
+            conversationId={documentPreview.conversationId}
+            attachmentId={documentPreview.attachmentId}
+            url={documentPreview.url}
+            fileName={documentPreview.fileName}
+            onClose={() => setDocumentPreview(null)}
+          />
+        </React.Suspense>
       )}
 
       {/* ===== High-Definition Lightbox Image Modal ===== */}

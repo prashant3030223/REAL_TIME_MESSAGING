@@ -17,6 +17,7 @@ type RealtimeEventType =
   | "chat:reaction"
   | "chat:poll_vote"
   | "chat:clear"
+  | "doc:annotation"
   | "connection:request"
   | "connection:accept"
   | "story:post"

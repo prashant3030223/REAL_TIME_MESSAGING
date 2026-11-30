@@ -30,6 +30,23 @@ export type Attachment = {
   previewUrl?: string;
 };
 
+export type DocumentAnnotation = {
+  id: string;
+  conversationId: string;
+  attachmentId: string;
+  pageNumber: number;
+  kind: "comment" | "highlight";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  color: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+};
+
 export type VoiceNoteData = {
   durationSec: number;
   waveform: number[];

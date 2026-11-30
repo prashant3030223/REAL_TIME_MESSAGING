@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { z } from "zod";
 import type { AppLogger } from "./logger.js";
 import type { ScheduledMessagePayload } from "./scheduledMessages.js";
+import type { DocumentAnnotation } from "./conversations.js";
 import { PredictiveCallRecoveryEstimator } from "../../../src/call-recovery/risk-estimator.mjs";
 import {
   hasActiveAppPinGrant,
@@ -808,6 +809,34 @@ export function createRealtimeGateway(
         conversationId: payload.conversationId,
         errorName: error instanceof Error ? error.name : "UnknownError",
       }, "Reaction was saved but realtime notification failed");
+    }
+  }
+
+  async function broadcastDocumentAnnotation(payload: {
+    conversationId: string;
+    attachmentId: string;
+    annotation: DocumentAnnotation;
+  }) {
+    try {
+      await broadcastToConversation(
+        {
+          type: "doc:annotation",
+          conversationId: payload.conversationId,
+          payload,
+        },
+        payload.conversationId,
+        payload.annotation.authorId,
+        "",
+        true,
+        payload.annotation.authorId,
+      );
+    } catch (error) {
+      logger.error({
+        conversationId: payload.conversationId,
+        attachmentId: payload.attachmentId,
+        annotationId: payload.annotation.id,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Document annotation realtime broadcast failed");
     }
   }
 
@@ -2539,5 +2568,6 @@ export function createRealtimeGateway(
     broadcastScheduledMessage,
     broadcastMessageDeleted,
     broadcastMessageReaction,
+    broadcastDocumentAnnotation,
   };
 }

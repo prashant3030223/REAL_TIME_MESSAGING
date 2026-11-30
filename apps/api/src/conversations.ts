@@ -75,6 +75,34 @@ const MessageReactionSchema = z.object({
   emoji: z.string().min(1).max(64),
   isReacting: z.boolean(),
 }).strict();
+const CreateDocumentAnnotationSchema = z.object({
+  id: z.string().uuid(),
+  pageNumber: z.number().int().min(1).max(10_000),
+  kind: z.enum(["comment", "highlight"]),
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  width: z.number().min(0).max(1),
+  height: z.number().min(0).max(1),
+  text: z.string().max(1200).default(""),
+  color: z.string().regex(/^#[0-9a-f]{6}$/i),
+}).strict().superRefine((annotation, context) => {
+  if (annotation.x + annotation.width > 1.000001 || annotation.y + annotation.height > 1.000001) {
+    context.addIssue({ code: "custom", message: "Annotation bounds must fit within the page." });
+  }
+  if (annotation.kind === "comment" && !annotation.text.trim()) {
+    context.addIssue({ code: "custom", path: ["text"], message: "A comment cannot be empty." });
+  }
+  if (annotation.kind === "highlight" && (annotation.width < 0.003 || annotation.height < 0.003)) {
+    context.addIssue({ code: "custom", message: "A highlight must cover an area on the page." });
+  }
+});
+export type DocumentAnnotation = z.infer<typeof CreateDocumentAnnotationSchema> & {
+  attachmentId: string;
+  conversationId: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+};
 const UpdateDisappearingTimerSchema = z.object({
   hours: z.number().int().min(0).max(720),
 });
@@ -302,6 +330,11 @@ export function createConversationsRouter(
     emoji: string;
     isReacting: boolean;
   }) => Promise<void>,
+  notifyDocumentAnnotation?: (payload: {
+    conversationId: string;
+    attachmentId: string;
+    annotation: DocumentAnnotation;
+  }) => Promise<void>,
 ) {
   const router = Router();
   const attachmentStorage = providedAttachmentStorage ?? createR2AttachmentStorage();
@@ -490,6 +523,24 @@ export function createConversationsRouter(
     }));
   }
 
+  async function requireDocumentAttachment(conversationId: string, attachmentId: string): Promise<string> {
+    const result = await database!.query<{ message_id: string }>(
+      `SELECT message.id AS message_id
+       FROM app_messages message
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(message.attachments, '[]'::jsonb)) attachment
+       WHERE message.conversation_id = $1
+         AND attachment->>'id' = $2
+         AND attachment->>'type' = 'file'
+       LIMIT 1`,
+      [conversationId, attachmentId],
+    );
+    const messageId = result.rows[0]?.message_id;
+    if (!messageId) {
+      throw new ApiError(404, "DOCUMENT_NOT_FOUND", "Document not found in this conversation.");
+    }
+    return messageId;
+  }
+
   async function removeR2Attachments(conversationId: string, attachments: unknown): Promise<void> {
     if (getR2AttachmentIds(attachments).length === 0) return;
     try {
@@ -540,6 +591,184 @@ export function createConversationsRouter(
       }, "Reaction was saved but realtime notification failed");
     }
   }
+
+  async function broadcastDocumentAnnotation(payload: {
+    conversationId: string;
+    attachmentId: string;
+    annotation: DocumentAnnotation;
+  }): Promise<void> {
+    if (!notifyDocumentAnnotation) return;
+    try {
+      await notifyDocumentAnnotation(payload);
+    } catch (error) {
+      logger.error({
+        conversationId: payload.conversationId,
+        attachmentId: payload.attachmentId,
+        annotationId: payload.annotation.id,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Document annotation was saved but realtime notification failed");
+    }
+  }
+
+  router.get("/:id/attachments/:attachmentId/annotations", async (request, response, next) => {
+    const conversationId = request.params["id"] ?? "";
+    const attachmentId = request.params["attachmentId"] ?? "";
+    if (!z.string().uuid().safeParse(conversationId).success || !z.string().uuid().safeParse(attachmentId).success) {
+      next(new ApiError(400, "INVALID_ATTACHMENT_ID", "Valid conversation and attachment IDs are required."));
+      return;
+    }
+    if (!database) {
+      next(new ApiError(503, "DATABASE_UNAVAILABLE", "Document annotations require persistent storage."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      await requireMembership(conversationId, userId, request);
+      await requireDocumentAttachment(conversationId, attachmentId);
+      const result = await database.query<{
+        id: string;
+        page_number: number;
+        kind: "comment" | "highlight";
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        text: string;
+        color: string;
+        author_id: string;
+        author_name: string;
+        created_at: Date | string;
+      }>(
+        `SELECT annotation.id, annotation.page_number, annotation.kind,
+                annotation.x, annotation.y, annotation.width, annotation.height,
+                annotation.text, annotation.color, annotation.created_by AS author_id,
+                author.display_name AS author_name, annotation.created_at
+         FROM app_document_annotations annotation
+         JOIN app_users author ON author.id = annotation.created_by
+         WHERE annotation.conversation_id = $1 AND annotation.attachment_id = $2
+         ORDER BY annotation.created_at ASC, annotation.id ASC`,
+        [conversationId, attachmentId],
+      );
+      const annotations: DocumentAnnotation[] = result.rows.map((row) => ({
+        id: row.id,
+        conversationId,
+        attachmentId,
+        pageNumber: row.page_number,
+        kind: row.kind,
+        x: row.x,
+        y: row.y,
+        width: row.width,
+        height: row.height,
+        text: row.text,
+        color: row.color,
+        authorId: row.author_id,
+        authorName: row.author_name,
+        createdAt: new Date(row.created_at).toISOString(),
+      }));
+      response.status(200).json({ annotations });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/:id/attachments/:attachmentId/annotations", async (request, response, next) => {
+    const conversationId = request.params["id"] ?? "";
+    const attachmentId = request.params["attachmentId"] ?? "";
+    if (!z.string().uuid().safeParse(conversationId).success || !z.string().uuid().safeParse(attachmentId).success) {
+      next(new ApiError(400, "INVALID_ATTACHMENT_ID", "Valid conversation and attachment IDs are required."));
+      return;
+    }
+    const parsed = CreateDocumentAnnotationSchema.safeParse(request.body);
+    if (!parsed.success) {
+      next(new ApiError(400, "INVALID_DOCUMENT_ANNOTATION", "Annotation details are invalid."));
+      return;
+    }
+    if (!database) {
+      next(new ApiError(503, "DATABASE_UNAVAILABLE", "Document annotations require persistent storage."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      await requireMembership(conversationId, userId, request);
+      const messageId = await requireDocumentAttachment(conversationId, attachmentId);
+      const result = await database.query<{
+        id: string;
+        page_number: number;
+        kind: "comment" | "highlight";
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        text: string;
+        color: string;
+        author_id: string;
+        author_name: string;
+        created_at: Date | string;
+      }>(
+        `WITH inserted AS (
+           INSERT INTO app_document_annotations
+             (id, conversation_id, message_id, attachment_id, page_number, kind, x, y, width, height, text, color, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           RETURNING id, page_number, kind, x, y, width, height, text, color, created_by, created_at
+         )
+         SELECT inserted.id, inserted.page_number, inserted.kind, inserted.x, inserted.y,
+                inserted.width, inserted.height, inserted.text, inserted.color,
+                inserted.created_by AS author_id, author.display_name AS author_name,
+                inserted.created_at
+         FROM inserted JOIN app_users author ON author.id = inserted.created_by`,
+        [
+          parsed.data.id,
+          conversationId,
+          messageId,
+          attachmentId,
+          parsed.data.pageNumber,
+          parsed.data.kind,
+          parsed.data.x,
+          parsed.data.y,
+          parsed.data.width,
+          parsed.data.height,
+          parsed.data.text.trim(),
+          parsed.data.color,
+          userId,
+        ],
+      );
+      const row = result.rows[0];
+      if (!row) {
+        throw new ApiError(409, "ANNOTATION_ID_CONFLICT", "This annotation could not be saved.");
+      }
+      const annotation: DocumentAnnotation = {
+        id: row.id,
+        conversationId,
+        attachmentId,
+        pageNumber: row.page_number,
+        kind: row.kind,
+        x: row.x,
+        y: row.y,
+        width: row.width,
+        height: row.height,
+        text: row.text,
+        color: row.color,
+        authorId: row.author_id,
+        authorName: row.author_name,
+        createdAt: new Date(row.created_at).toISOString(),
+      };
+      await broadcastDocumentAnnotation({ conversationId, attachmentId, annotation });
+      response.status(201).json({ annotation });
+    } catch (error) {
+      if (error instanceof ApiError) {
+        next(error);
+        return;
+      }
+      logger.error({
+        conversationId,
+        attachmentId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Failed to save document annotation");
+      next(new ApiError(500, "DOCUMENT_ANNOTATION_SAVE_FAILED", "Could not save document annotation."));
+    }
+  });
 
   router.post("/:id/attachments/:attachmentId", async (request, response, next) => {
     const conversationId = request.params["id"] ?? "";

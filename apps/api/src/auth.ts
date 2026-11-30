@@ -910,13 +910,6 @@ export function createAuthRouter(
     if (!database) {
       const userId = await authenticatedAccountUserId(request, database);
       const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      if (sessionToken && (inMemoryAppPinVerifiedSessions.get(sessionToken) ?? 0) > Date.now()) {
-        response.status(200).json({
-          verified: true,
-          expiresAt: new Date(inMemoryAppPinVerifiedSessions.get(sessionToken)!).toISOString(),
-        });
-        return;
-      }
       const record = inMemoryAppPinFailures.get(userId) ?? { attempts: 0, lockedUntil: 0 };
       if (record.lockedUntil > Date.now()) {
         throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
@@ -954,11 +947,9 @@ export function createAuthRouter(
         app_pin_hash: string | null;
         app_pin_failed_attempts: number;
         app_pin_locked_until: Date | string | null;
-        app_pin_verified_until: Date | string | null;
       }>(
         `SELECT account.id AS user_id, account.app_pin_hash,
-                account.app_pin_failed_attempts, account.app_pin_locked_until,
-                session.app_pin_verified_until
+                account.app_pin_failed_attempts, account.app_pin_locked_until
          FROM app_sessions session
          JOIN app_users account ON account.id = session.user_id
          WHERE session.token_hash = $1
@@ -972,12 +963,6 @@ export function createAuthRouter(
         outcome = "unauthenticated";
       } else if (!record.app_pin_hash) {
         outcome = "unset";
-      } else if (
-        record.app_pin_verified_until &&
-        new Date(record.app_pin_verified_until).getTime() > Date.now()
-      ) {
-        outcome = "verified";
-        verifiedUntil = new Date(record.app_pin_verified_until).toISOString();
       } else if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
         outcome = "cooldown";
       } else if (await verifyPassword(parsed.data.pin, record.app_pin_hash)) {

@@ -84,14 +84,13 @@ test("app PIN is hashed server-side and verified without returning the PIN", asy
       headers: { "Content-Type": "application/json", Cookie: cookie },
       body: JSON.stringify({ pin: "1111" }),
     });
-    assert.equal(reusedGrant.status, 200);
-    const reusedBody = await reusedGrant.json() as { verified: boolean; expiresAt: string };
-    assert.equal(reusedBody.verified, true);
-    assert.ok(Date.parse(reusedBody.expiresAt) > Date.now());
+    assert.equal(reusedGrant.status, 401);
+    const reusedGrantBody = await reusedGrant.json() as { error?: { message?: string } };
+    assert.equal(reusedGrantBody.error?.message, "The PIN is incorrect.");
   });
 });
 
-test("app PIN verification reuses an active database grant", async () => {
+test("active database PIN grant does not bypass PIN verification", async () => {
   const sessionToken = "a".repeat(43);
   const client = {
     query: async (sql: string) => {
@@ -99,10 +98,9 @@ test("app PIN verification reuses an active database grant", async () => {
         return {
           rows: [{
             user_id: "00000000-0000-4000-8000-000000000001",
-            app_pin_hash: "not-used-while-grant-is-active",
+            app_pin_hash: "scrypt$32768$8$1$bad$hash",
             app_pin_failed_attempts: 0,
             app_pin_locked_until: null,
-            app_pin_verified_until: new Date(Date.now() + 60_000),
           }],
           rowCount: 1,
         };
@@ -125,10 +123,9 @@ test("app PIN verification reuses an active database grant", async () => {
       body: JSON.stringify({ pin: "1111" }),
     });
 
-    assert.equal(response.status, 200);
-    const responseBody = await response.json() as { verified: boolean; expiresAt: string };
-    assert.equal(responseBody.verified, true);
-    assert.ok(Date.parse(responseBody.expiresAt) > Date.now());
+    assert.equal(response.status, 401);
+    const responseBody = await response.json() as { error?: { message?: string } };
+    assert.equal(responseBody.error?.message, "The PIN is incorrect.");
   }, database);
 });
 

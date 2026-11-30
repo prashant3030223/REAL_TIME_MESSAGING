@@ -1143,8 +1143,10 @@ test("authenticated call signaling is routed only to participants, including pho
         );
         return { rows: match ? [{ id: match[0] }] : [] };
       }
-      if (sql.includes("UPDATE app_message_receipts receipt")) {
-        assert.match(sql, /reader\.id = \$3/);
+      if (sql.includes("INSERT INTO app_message_receipts AS receipt")) {
+        assert.match(sql, /ON CONFLICT \(message_id, user_id\) DO UPDATE/);
+        assert.match(sql, /message\.conversation_id = \$2/);
+        assert.match(sql, /member\.user_id = \$3/);
         assert.match(sql, /receipt_state = 'read'/);
         const ids = Array.isArray(values[0]) ? values[0] as string[] : [String(values[0])];
         const readerId = String(values[2]);

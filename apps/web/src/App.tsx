@@ -1309,6 +1309,8 @@ export function App() {
       []
     )
   );
+  const [isConversationListLoading, setIsConversationListLoading] = useState(true);
+  const [loadingMessagesConversationId, setLoadingMessagesConversationId] = useState<string | null>(null);
   const [unlockedChatId, setUnlockedChatId] = useState<number | null>(null);
   const [appPinVerifiedUntil, setAppPinVerifiedUntil] = useState(0);
   useEffect(() => {
@@ -1322,6 +1324,11 @@ export function App() {
 
   const [currentChatId, setCurrentChatId] = useState<number>(1);
   const currentChat: ChatItem = (chats.length > 0 && (chats.find((c) => c.id === currentChatId) || chats[0])) || EMPTY_CHAT;
+  const isCurrentChatMessagesLoading = Boolean(
+    currentChat.conversationId &&
+    loadingMessagesConversationId === currentChat.conversationId &&
+    currentChat.msgs.length === 0
+  );
   const isCurrentChatRestricted = currentChat.type === "locked" && unlockedChatId !== currentChat.id;
   const currentGroupOnlineCount = currentChat.type === "group"
     ? getOnlineGroupMemberCount(currentChat.members, onlineUsersSet)
@@ -2804,8 +2811,12 @@ export function App() {
   }, [isLoggedIn, showToast]);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn) {
+      setIsConversationListLoading(false);
+      return;
+    }
 
+    setIsConversationListLoading(true);
     void Promise.all([
       fetch("/api/auth/me").then((response) => {
         if (response.status === 401) {
@@ -2903,8 +2914,10 @@ export function App() {
           return synced;
         });
       }
+      setIsConversationListLoading(false);
     }).catch((error: unknown) => {
       console.error("Could not load the current account session:", error);
+      setIsConversationListLoading(false);
     });
   }, [isLoggedIn]);
 
@@ -3482,6 +3495,7 @@ export function App() {
     ) return;
 
     let cancelled = false;
+    setLoadingMessagesConversationId(conversationId);
     void fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`)
       .then(async (response) => {
         if (!response.ok) {
@@ -3619,6 +3633,13 @@ export function App() {
       })
       .catch((error: unknown) => {
         console.error("Could not mark visible conversation messages as read:", error);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingMessagesConversationId((loadingConversationId) =>
+            loadingConversationId === conversationId ? null : loadingConversationId
+          );
+        }
       });
 
     return () => {
@@ -8492,7 +8513,20 @@ export function App() {
 
         {/* Rows List */}
         <div className="rows">
-          {filteredChats.length > 0 ? (
+          {isConversationListLoading && chats.length === 0 ? (
+            <div className="conversation-skeletons" role="status" aria-label="Loading conversations">
+              {Array.from({ length: 6 }, (_, index) => (
+                <div className="conversation-skeleton-row" key={index} aria-hidden="true">
+                  <span className="conversation-skeleton-avatar shimmer" />
+                  <span className="conversation-skeleton-copy">
+                    <span className="conversation-skeleton-line conversation-skeleton-title shimmer" />
+                    <span className="conversation-skeleton-line conversation-skeleton-preview shimmer" />
+                  </span>
+                  <span className="conversation-skeleton-time shimmer" />
+                </div>
+              ))}
+            </div>
+          ) : filteredChats.length > 0 ? (
             filteredChats.map((c) => {
               const isSelected = c.id === currentChat.id;
               const isGroupOnline = c.type === "group" && getOnlineGroupMemberCount(c.members, onlineUsersSet) > 0;
@@ -8717,7 +8751,25 @@ export function App() {
         {/* Messages Feed */}
         <div className="msgs" ref={messagesScrollRef} aria-live="polite">
           <div className="msgs-content" ref={messagesContentRef}>
-            <div className="day">Today</div>
+            {isCurrentChatMessagesLoading && (
+              <div className="message-skeleton-list" role="status" aria-label="Loading messages">
+                {[0, 1, 2, 3, 4, 5].map((index) => (
+                  <div
+                    className={`message-skeleton-row ${index % 2 === 0 ? "incoming" : "outgoing"}`}
+                    key={index}
+                    aria-hidden="true"
+                  >
+                    <span className="message-skeleton-bubble">
+                      <span className="message-skeleton-line message-skeleton-line-primary shimmer" />
+                      {index % 3 !== 0 && (
+                        <span className="message-skeleton-line message-skeleton-line-secondary shimmer" />
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!isCurrentChatMessagesLoading && <div className="day">Today</div>}
 
           {currentChat.msgs.map((m, idx) => {
             const isMe = m.type === "me";

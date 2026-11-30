@@ -1320,29 +1320,35 @@ export function createRealtimeGateway(
             )).slice(0, 100);
             if (messageIds.length === 0) break;
             const updated = await database.query<{ id: string; readReceiptsEnabled: boolean }>(
-              `UPDATE app_message_receipts receipt
-               SET delivered_at = CASE
-                     WHEN reader.read_receipts_enabled THEN COALESCE(receipt.delivered_at, now())
-                     ELSE receipt.delivered_at
-                   END,
-                   read_at = CASE
-                     WHEN reader.read_receipts_enabled THEN COALESCE(receipt.read_at, now())
-                     ELSE receipt.read_at
-                   END,
-                   receipt_state = 'read'
+              `INSERT INTO app_message_receipts AS receipt
+                 (message_id, user_id, delivered_at, read_at, receipt_state)
+               SELECT message.id, reader.id,
+                      CASE WHEN reader.read_receipts_enabled THEN now() END,
+                      CASE WHEN reader.read_receipts_enabled THEN now() END,
+                      'read'
                FROM app_messages message
-               JOIN app_users reader
-                 ON reader.id = $3
-               WHERE receipt.message_id = message.id
-                 AND receipt.user_id = reader.id
-                 AND message.id = ANY($1::uuid[])
+               JOIN app_users reader ON reader.id = $3
+               WHERE message.id = ANY($1::uuid[])
                  AND message.conversation_id = $2
                  AND message.sender_id <> $3
                  AND EXISTS (
                    SELECT 1 FROM app_conversation_members member
                    WHERE member.conversation_id = message.conversation_id AND member.user_id = $3
                  )
-               RETURNING receipt.message_id AS id, reader.read_receipts_enabled AS "readReceiptsEnabled"`,
+               ON CONFLICT (message_id, user_id) DO UPDATE
+               SET delivered_at = CASE
+                     WHEN (SELECT read_receipts_enabled FROM app_users WHERE id = EXCLUDED.user_id)
+                       THEN COALESCE(receipt.delivered_at, now())
+                     ELSE receipt.delivered_at
+                   END,
+                   read_at = CASE
+                     WHEN (SELECT read_receipts_enabled FROM app_users WHERE id = EXCLUDED.user_id)
+                       THEN COALESCE(receipt.read_at, now())
+                     ELSE receipt.read_at
+                   END,
+                   receipt_state = 'read'
+               RETURNING receipt.message_id AS id,
+                         (SELECT read_receipts_enabled FROM app_users WHERE id = receipt.user_id) AS "readReceiptsEnabled"`,
               [messageIds, msg.conversationId, client.userId],
             );
             if (updated.rows.length > 0) {

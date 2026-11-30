@@ -122,10 +122,11 @@ export default function DocumentViewer({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragStartRef = useRef<NormalizedPoint | null>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
-  const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
   const [availableWidth, setAvailableWidth] = useState(760);
+  const [zoom, setZoom] = useState(1);
+  const [loadProgress, setLoadProgress] = useState<number | null>(null);
   const [annotations, setAnnotations] = useState<DocumentAnnotation[]>([]);
   const [tool, setTool] = useState<"comment" | "highlight">("comment");
   const [commentText, setCommentText] = useState("");
@@ -158,37 +159,44 @@ export default function DocumentViewer({
 
   useEffect(() => {
     let cancelled = false;
+    let loadedSuccessfully = false;
     let loadingTask: ReturnType<typeof getDocument> | undefined;
-    const controller = new AbortController();
     setLoading(true);
+    setLoadProgress(null);
     setError(null);
     setPdf(null);
-    setPdfBytes(null);
     void (async () => {
       try {
-        const response = await fetch(url, { credentials: "same-origin", signal: controller.signal });
-        if (!response.ok) throw new Error(`Could not load this PDF (${response.status}).`);
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        setPdfBytes(bytes.slice());
-        loadingTask = getDocument({ data: bytes });
+        loadingTask = getDocument({
+          url,
+          withCredentials: true,
+          disableStream: true,
+          disableAutoFetch: true,
+        });
+        loadingTask.onProgress = ({ loaded, total }: { loaded: number; total: number }) => {
+          if (!cancelled && total > 0) setLoadProgress(Math.min(100, Math.round((loaded / total) * 100)));
+        };
         const loadedPdf = await loadingTask.promise;
         if (cancelled) {
           await loadingTask.destroy();
           return;
         }
         setPdf(loadedPdf);
+        loadedSuccessfully = true;
       } catch (loadError) {
         if (!cancelled) {
           setError(loadError instanceof Error ? loadError.message : "Could not open this PDF.");
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          if (loadedSuccessfully) setLoadProgress(100);
+          setLoading(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
-      controller.abort();
       if (loadingTask) void loadingTask.destroy();
     };
   }, [url]);
@@ -253,7 +261,13 @@ export default function DocumentViewer({
       try {
         const page = await pdf.getPage(pageNumber);
         const unitViewport = page.getViewport({ scale: 1 });
-        const scale = Math.min(1.5, availableWidth / unitViewport.width);
+        const fitScale = Math.min(1.5, availableWidth / unitViewport.width);
+        const scale = Math.min(
+          3,
+          fitScale * zoom,
+          4096 / unitViewport.width,
+          4096 / unitViewport.height,
+        );
         const viewport = page.getViewport({ scale });
         const canvas = canvasRef.current;
         const context = canvas?.getContext("2d", { alpha: false });
@@ -275,7 +289,7 @@ export default function DocumentViewer({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [availableWidth, pageNumber, pdf]);
+  }, [availableWidth, pageNumber, pdf, zoom]);
 
   const pointFromEvent = (event: React.PointerEvent<SVGSVGElement>): NormalizedPoint => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -367,18 +381,7 @@ export default function DocumentViewer({
         setAnnotationError("Write a comment before placing it on the page.");
         return;
       }
-      void saveAnnotation({
-        pageNumber,
-        kind: "comment",
-        x: point.x,
-        y: point.y,
-        width: 0,
-        height: 0,
-        text: commentText.trim(),
-        color: "#e0527a",
-      }).then((saved) => {
-        if (saved) setCommentText("");
-      });
+      dragStartRef.current = point;
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -387,6 +390,7 @@ export default function DocumentViewer({
   };
 
   const handlePointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (tool !== "highlight") return;
     const start = dragStartRef.current;
     if (!start) return;
     setSelection({ start, end: pointFromEvent(event) });
@@ -398,6 +402,21 @@ export default function DocumentViewer({
     const end = pointFromEvent(event);
     dragStartRef.current = null;
     setSelection(null);
+    if (tool === "comment") {
+      if (Math.hypot(end.x - start.x, end.y - start.y) > 0.01) return;
+      const saved = await saveAnnotation({
+        pageNumber,
+        kind: "comment",
+        x: start.x,
+        y: start.y,
+        width: 0,
+        height: 0,
+        text: commentText.trim(),
+        color: "#e0527a",
+      });
+      if (saved) setCommentText("");
+      return;
+    }
     const x = Math.min(start.x, end.x);
     const y = Math.min(start.y, end.y);
     const width = Math.abs(end.x - start.x);
@@ -416,11 +435,11 @@ export default function DocumentViewer({
   };
 
   const exportAnnotatedPdf = async () => {
-    if (!pdfBytes || exporting) return;
+    if (!pdf || exporting) return;
     setExporting(true);
     setAnnotationError(null);
     try {
-      const output = await PDFDocument.load(pdfBytes);
+      const output = await PDFDocument.load(await pdf.getData());
       const pdfPages = output.getPages();
       for (let index = 0; index < pdfPages.length; index += 1) {
         const pageAnnotations = annotations.filter((annotation) => annotation.pageNumber === index + 1);
@@ -485,16 +504,50 @@ export default function DocumentViewer({
         <div className="document-viewer-content">
           <div className="document-viewer-main">
             <div className="document-viewer-page-toolbar">
-              <button type="button" className="btn ghost" onClick={() => setPageNumber((page) => Math.max(1, page - 1))} disabled={pageNumber <= 1}>
-                Previous
-              </button>
-              <span>Page {pageNumber} of {pdf?.numPages ?? "—"}</span>
-              <button type="button" className="btn ghost" onClick={() => setPageNumber((page) => Math.min(pdf?.numPages ?? page, page + 1))} disabled={!pdf || pageNumber >= pdf.numPages}>
-                Next
-              </button>
+              <div className="document-viewer-page-controls">
+                <button type="button" className="btn ghost" onClick={() => setPageNumber((page) => Math.max(1, page - 1))} disabled={pageNumber <= 1}>
+                  Previous
+                </button>
+                <span className="document-viewer-page-count">Page {pageNumber} of {pdf?.numPages ?? "—"}</span>
+                <button type="button" className="btn ghost" onClick={() => setPageNumber((page) => Math.min(pdf?.numPages ?? page, page + 1))} disabled={!pdf || pageNumber >= pdf.numPages}>
+                  Next
+                </button>
+              </div>
+              <div className="document-viewer-zoom-controls" role="group" aria-label="PDF zoom controls">
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label="Zoom out"
+                  title="Zoom out"
+                  onClick={() => setZoom((value) => Math.max(0.75, Math.round((value - 0.25) * 100) / 100))}
+                  disabled={zoom <= 0.75}
+                >
+                  −
+                </button>
+                <span aria-live="polite">{Math.round(zoom * 100)}%</span>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label="Zoom in"
+                  title="Zoom in"
+                  onClick={() => setZoom((value) => Math.min(2.5, Math.round((value + 0.25) * 100) / 100))}
+                  disabled={zoom >= 2.5}
+                >
+                  +
+                </button>
+                <button type="button" className="btn ghost" onClick={() => setZoom(1)} disabled={zoom === 1}>
+                  Fit
+                </button>
+              </div>
             </div>
             <div className="document-viewer-page-scroll" ref={pageContainerRef}>
-              {loading && <p className="document-viewer-state">Loading PDF…</p>}
+              {loading && (
+                <div className="document-viewer-loading" role="status">
+                  <span className="document-viewer-spinner" aria-hidden="true" />
+                  <span>Loading PDF{loadProgress === null ? "…" : ` · ${loadProgress}%`}</span>
+                  {loadProgress !== null && <progress max={100} value={loadProgress} />}
+                </div>
+              )}
               {error && <p className="document-viewer-error" role="alert">{error}</p>}
               {!loading && !error && (
                 <div className="document-viewer-page">

@@ -29,11 +29,27 @@ export type R2AttachmentStorage = {
     contentLength?: number;
     contentType?: string;
     contentRange?: string;
+    metadata?: R2ObjectMetadata;
     statusCode?: number;
   }>;
   getPresignedObjectUrl(key: string, expiresInSeconds: number): Promise<string>;
   deleteObject(key: string): Promise<void>;
 };
+
+function getS3StatusCode(error: unknown): number | undefined {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "$metadata" in error &&
+    typeof error.$metadata === "object" &&
+    error.$metadata !== null &&
+    "httpStatusCode" in error.$metadata &&
+    typeof error.$metadata.httpStatusCode === "number"
+  ) {
+    return error.$metadata.httpStatusCode;
+  }
+  return undefined;
+}
 
 function createR2Client(env: NodeJS.ProcessEnv) {
   const accountId = env.R2_ACCOUNT_ID?.trim();
@@ -99,12 +115,7 @@ export function createR2AttachmentStorage(env: NodeJS.ProcessEnv = process.env):
           metadata: result.Metadata ?? {},
         };
       } catch (error) {
-        const statusCode =
-          typeof error === "object" && error !== null && "$metadata" in error &&
-          typeof error.$metadata === "object" && error.$metadata !== null &&
-          "httpStatusCode" in error.$metadata
-            ? error.$metadata.httpStatusCode
-            : undefined;
+        const statusCode = getS3StatusCode(error);
         const errorName = error instanceof Error ? error.name : undefined;
         if (statusCode === 404 || errorName === "NotFound" || errorName === "NoSuchKey") {
           throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found.");
@@ -115,21 +126,34 @@ export function createR2AttachmentStorage(env: NodeJS.ProcessEnv = process.env):
 
     async getObject(key, range) {
       const { client, bucket } = getConfiguration();
-      const result = await client.send(new GetObjectCommand({
-        Bucket: bucket,
-        Key: key,
-        ...(range ? { Range: range } : {}),
-      }));
-      if (!(result.Body instanceof Readable)) {
-        throw new ApiError(502, "ATTACHMENT_STORAGE_RESPONSE", "Attachment storage returned an invalid file stream.");
+      try {
+        const result = await client.send(new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ...(range ? { Range: range } : {}),
+        }));
+        if (!(result.Body instanceof Readable)) {
+          throw new ApiError(502, "ATTACHMENT_STORAGE_RESPONSE", "Attachment storage returned an invalid file stream.");
+        }
+        return {
+          body: result.Body,
+          ...(result.ContentLength !== undefined ? { contentLength: result.ContentLength } : {}),
+          ...(result.ContentType ? { contentType: result.ContentType } : {}),
+          ...(result.ContentRange ? { contentRange: result.ContentRange } : {}),
+          metadata: result.Metadata ?? {},
+          ...(result.$metadata.httpStatusCode ? { statusCode: result.$metadata.httpStatusCode } : {}),
+        };
+      } catch (error) {
+        const statusCode = getS3StatusCode(error);
+        const errorName = error instanceof Error ? error.name : undefined;
+        if (statusCode === 404 || errorName === "NotFound" || errorName === "NoSuchKey") {
+          throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found.");
+        }
+        if (statusCode === 416 || errorName === "InvalidRange") {
+          throw new ApiError(416, "ATTACHMENT_RANGE_NOT_SATISFIABLE", "The requested byte range is invalid.");
+        }
+        throw error;
       }
-      return {
-        body: result.Body,
-        ...(result.ContentLength !== undefined ? { contentLength: result.ContentLength } : {}),
-        ...(result.ContentType ? { contentType: result.ContentType } : {}),
-        ...(result.ContentRange ? { contentRange: result.ContentRange } : {}),
-        ...(result.$metadata.httpStatusCode ? { statusCode: result.$metadata.httpStatusCode } : {}),
-      };
     },
 
     async getPresignedObjectUrl(key, expiresInSeconds) {

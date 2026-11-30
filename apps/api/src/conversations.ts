@@ -1049,20 +1049,28 @@ export function createConversationsRouter(
       const userId = await getUserId(request);
       await requireMembership(conversationId, userId, request);
       const objectKey = getR2AttachmentKey(conversationId, attachmentId);
-      const metadata = await attachmentStorage.headObject(objectKey);
+      const requestedRange = request.get("range")?.trim();
+      const byteRange = requestedRange && /^bytes=\d+-\d*$/i.test(requestedRange)
+        ? requestedRange
+        : undefined;
+      const object = await attachmentStorage.getObject(objectKey, byteRange);
+      const metadata = object.metadata ?? {};
       if (
-        metadata.metadata["conversationid"] !== conversationId ||
-        metadata.metadata["attachmentid"] !== attachmentId
+        metadata["conversationid"] !== conversationId ||
+        metadata["attachmentid"] !== attachmentId
       ) {
+        object.body.destroy();
         throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found.");
       }
-      const object = await attachmentStorage.getObject(objectKey);
-      response.status(200);
-      response.setHeader("Content-Type", object.contentType ?? metadata.contentType ?? "application/octet-stream");
+      const isPartialResponse = object.statusCode === 206 || object.contentRange !== undefined;
+      response.status(isPartialResponse ? 206 : 200);
+      response.setHeader("Content-Type", object.contentType ?? "application/octet-stream");
       response.setHeader("Content-Disposition", "inline");
       response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("Accept-Ranges", "bytes");
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+      if (object.contentRange) response.setHeader("Content-Range", object.contentRange);
       if (object.contentLength !== undefined) response.setHeader("Content-Length", object.contentLength);
       object.body.on("error", (error: Error) => {
         logger.error({

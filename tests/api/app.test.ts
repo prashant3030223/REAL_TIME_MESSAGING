@@ -2162,13 +2162,30 @@ test("streams attachments larger than 10 MB to storage and serves them to conver
       if (!object) throw new Error("Missing test object");
       return { contentLength: object.bytes.length, contentType: object.contentType, metadata: object.metadata };
     },
-    async getObject(key) {
+    async getObject(key, range) {
       const object = objects.get(key);
       if (!object) throw new Error("Missing test object");
+      if (range) {
+        const bounds = /^bytes=(\d+)-(\d*)$/.exec(range);
+        if (!bounds) throw new Error("Invalid test range");
+        const start = Number(bounds[1]);
+        const end = Math.min(bounds[2] ? Number(bounds[2]) : object.bytes.length - 1, object.bytes.length - 1);
+        if (start >= object.bytes.length || start > end) throw new Error("Invalid test range");
+        const bytes = object.bytes.subarray(start, end + 1);
+        return {
+          body: Readable.from([bytes]),
+          contentLength: bytes.length,
+          contentType: object.contentType,
+          contentRange: `bytes ${start}-${end}/${object.bytes.length}`,
+          metadata: object.metadata,
+          statusCode: 206,
+        };
+      }
       return {
         body: Readable.from([object.bytes]),
         contentLength: object.bytes.length,
         contentType: object.contentType,
+        metadata: object.metadata,
       };
     },
     async deleteObject(key) {
@@ -2211,7 +2228,19 @@ test("streams attachments larger than 10 MB to storage and serves them to conver
     });
     assert.equal(download.status, 200);
     assert.equal(download.headers.get("content-length"), String(payload.length));
+    assert.equal(download.headers.get("accept-ranges"), "bytes");
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), payload);
+
+    const rangedDownload = await fetch(`${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}`, {
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`,
+        range: "bytes=10-19",
+      },
+    });
+    assert.equal(rangedDownload.status, 206);
+    assert.equal(rangedDownload.headers.get("content-range"), `bytes 10-19/${payload.length}`);
+    assert.equal(rangedDownload.headers.get("content-length"), "10");
+    assert.deepEqual(Buffer.from(await rangedDownload.arrayBuffer()), payload.subarray(10, 20));
   }, { attachmentStorage: storage });
 });
 

@@ -91,6 +91,42 @@ export interface ChatMessage {
   isDeleted?: boolean;
 }
 
+function formatFileSize(sizeBytes: number): string {
+  if (sizeBytes >= 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (sizeBytes >= 1024) return `${Math.round(sizeBytes / 1024)} KB`;
+  return `${sizeBytes} B`;
+}
+
+function DocumentAttachmentCard({ doc }: { doc: NonNullable<ChatMessage["doc"]> }) {
+  const contents = (
+    <>
+      <span style={{ fontSize: 20 }}>📄</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <b style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {doc.name}
+        </b>
+        <small style={{ opacity: 0.75 }}>{doc.size}</small>
+      </div>
+      <span style={{ fontSize: 18 }} aria-hidden="true">↗</span>
+    </>
+  );
+
+  return doc.dataUrl ? (
+    <a
+      className="m-doc"
+      href={doc.dataUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Open document ${doc.name}`}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {contents}
+    </a>
+  ) : (
+    <div className="m-doc">{contents}</div>
+  );
+}
+
 export interface ScheduledMessageItem {
   id: string;
   conversationId: number;
@@ -3350,7 +3386,7 @@ export function App() {
             isEdited?: boolean;
             isDeleted?: boolean;
             expiresAt?: string;
-            attachments?: Array<{ type?: string; name?: string; size?: string; url?: string }>;
+            attachments?: Array<{ type?: string; name?: string; size?: string; sizeBytes?: number; url?: string }>;
           }>;
         };
       })
@@ -3415,7 +3451,13 @@ export function App() {
               image: message.image || (attachment?.type === "image" ? attachment.url : undefined),
               imageName: attachment?.type === "image" ? attachment.name : undefined,
               doc: message.doc || (attachment?.type === "file" && attachment.url
-                ? { name: attachment.name || "File", size: attachment.size || "", dataUrl: attachment.url }
+                ? {
+                    name: attachment.name || "File",
+                    size: attachment.size || (
+                      typeof attachment.sizeBytes === "number" ? formatFileSize(attachment.sizeBytes) : ""
+                    ),
+                    dataUrl: attachment.url,
+                  }
                 : undefined),
               audioUrl: message.audioUrl || message.voiceNote?.audioUrl,
               audioName: attachment?.type === "audio" ? attachment.name : undefined,
@@ -5345,22 +5387,27 @@ export function App() {
     customMsg?: Partial<ChatMessage> & {
       audioBlob?: Blob;
       imageFile?: File;
+      documentFile?: File;
       audioDurationSec?: number;
       afterSend?: () => void;
     },
   ) => {
-    const { audioBlob, imageFile, audioDurationSec, afterSend, ...messageFields } = customMsg ?? {};
+    const { audioBlob, imageFile, documentFile, audioDurationSec, afterSend, ...messageFields } = customMsg ?? {};
     const composerDraft = inputText;
     const text = messageFields.text ?? inputText.trim();
-    if (!text && !messageFields.image && !messageFields.doc && !messageFields.contact && !messageFields.audioUrl && !audioBlob && !imageFile)
+    if (!text && !messageFields.image && !messageFields.doc && !messageFields.contact && !messageFields.audioUrl && !audioBlob && !imageFile && !documentFile)
       return;
     if (imageFile && !imageFile.type.startsWith("image/")) {
       showToast("Choose a valid image file.");
       return;
     }
+    if (documentFile && documentFile.size === 0) {
+      showToast("This document is empty and cannot be sent.");
+      return;
+    }
     if (currentChat.blocked) return;
     const isPoll = Boolean(messageFields.pollData);
-    const hasMedia = Boolean(imageFile || messageFields.image || messageFields.doc || messageFields.audioUrl || audioBlob);
+    const hasMedia = Boolean(imageFile || documentFile || messageFields.image || messageFields.doc || messageFields.audioUrl || audioBlob);
     if (currentChat.type === "group" && isPoll && !canCreateGroupPoll) {
       showToast("Only group admins can create polls.");
       return;
@@ -5475,7 +5522,7 @@ export function App() {
     });
 
     if (isOffline) {
-      if (audioBlob || imageFile) {
+      if (audioBlob || imageFile || documentFile) {
         removeUnsentMessage();
         showToast("Connect to the internet before sending an attachment.");
         return;
@@ -5527,12 +5574,13 @@ export function App() {
     let uploadedAttachment: {
       id: string;
       storage: "r2";
-      type: "image" | "audio";
+      type: "image" | "audio" | "file";
       name: string;
       sizeBytes: number;
+      size?: string;
       url: string;
     } | undefined;
-    const uploadBlob = audioBlob ?? imageFile;
+    const uploadBlob = audioBlob ?? imageFile ?? documentFile;
     if (uploadBlob && !conversationId) {
       removeUnsentMessage();
       showToast("Could not find this conversation to upload the attachment.");
@@ -5543,8 +5591,8 @@ export function App() {
         const attachmentId = createUuid();
         const contentType = uploadBlob.type.split(";")[0] || "application/octet-stream";
         const extension = contentType === "audio/mp4" ? "m4a" : contentType === "audio/ogg" ? "ogg" : "webm";
-        const fileName = imageFile?.name || `voice-note.${extension}`;
-        const attachmentType = imageFile ? "image" : "audio";
+        const fileName = documentFile?.name || imageFile?.name || `voice-note.${extension}`;
+        const attachmentType = documentFile ? "file" : imageFile ? "image" : "audio";
         const uploadResponse = await fetch(
           `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`,
           {
@@ -5562,7 +5610,7 @@ export function App() {
           attachment?: {
             id: string;
             storage: "r2";
-            type: "image" | "audio";
+            type: "image" | "audio" | "file";
             name: string;
             sizeBytes: number;
             url: string;
@@ -5572,18 +5620,30 @@ export function App() {
         if (!uploadResponse.ok || !uploadResult.attachment?.url || !uploadResult.attachment.id) {
           throw new Error(uploadResult.error?.message || "Could not upload the attachment.");
         }
-        uploadedAttachment = uploadResult.attachment;
+        uploadedAttachment = {
+          ...uploadResult.attachment,
+          ...(documentFile
+            ? {
+                size: formatFileSize(documentFile.size),
+              }
+            : {}),
+        };
         messageToSend = audioBlob
           ? {
               ...newMsg,
               audioUrl: uploadResult.attachment.url,
               audioName: uploadResult.attachment.name,
             }
-          : {
-              ...newMsg,
-              image: uploadResult.attachment.url,
-              imageName: uploadResult.attachment.name,
-            };
+          : documentFile && newMsg.doc
+            ? {
+                ...newMsg,
+                doc: { ...newMsg.doc, dataUrl: uploadResult.attachment.url },
+              }
+            : {
+                ...newMsg,
+                image: uploadResult.attachment.url,
+                imageName: uploadResult.attachment.name,
+              };
         setChats((previous) => previous.map((chat) =>
           chat.id === currentChat.id
             ? {
@@ -5660,7 +5720,7 @@ export function App() {
       senderAvatar: userProfile.avatar || userProfile.name[0],
       text: newMsg.text,
       time: newMsg.time,
-      doc: newMsg.doc,
+      doc: messageToSend.doc,
       audioUrl: messageToSend.audioUrl,
       audioName: messageToSend.audioName,
       audioDuration: messageToSend.audioDuration,
@@ -6075,12 +6135,13 @@ export function App() {
   const handleSelectDoc = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const sizeStr = file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
-    handleSendMessage({
+    const sizeStr = formatFileSize(file.size);
+    void handleSendMessage({
       text: file.name,
       doc: { name: file.name, size: sizeStr },
+      documentFile: file,
+      afterSend: () => showToast(`Document ${file.name} sent`),
     });
-    showToast(`Document ${file.name} sent`);
     e.target.value = "";
   };
 
@@ -8465,16 +8526,7 @@ export function App() {
 
                   {/* Document Attachment */}
                   {m.doc && (
-                    <div className="m-doc">
-                      <span style={{ fontSize: 20 }}>📄</span>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <b style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {m.doc.name}
-                        </b>
-                        <small style={{ opacity: 0.75 }}>{m.doc.size}</small>
-                      </div>
-                      <span style={{ fontSize: 18 }}>⬇️</span>
-                    </div>
+                    <DocumentAttachmentCard doc={m.doc} />
                   )}
 
                   {/* Contact Card */}

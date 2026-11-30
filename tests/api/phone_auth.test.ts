@@ -92,7 +92,7 @@ test("app PIN is hashed server-side and verified without returning the PIN", asy
 
 test("active database PIN grant does not bypass PIN verification", async () => {
   const sessionToken = "a".repeat(43);
-  const client = {
+  const database = {
     query: async (sql: string) => {
       if (sql.includes("SELECT account.id AS user_id")) {
         return {
@@ -101,17 +101,18 @@ test("active database PIN grant does not bypass PIN verification", async () => {
             app_pin_hash: "scrypt$32768$8$1$bad$hash",
             app_pin_failed_attempts: 0,
             app_pin_locked_until: null,
+            app_pin_verified_until: new Date(Date.now() + 60_000),
           }],
           rowCount: 1,
         };
       }
+      if (sql.includes("UPDATE app_users")) {
+        return { rows: [{ is_cooling_down: false }], rowCount: 1 };
+      }
       return { rows: [], rowCount: 0 };
     },
-    release: () => undefined,
   };
-  const database = {
-    connect: async () => client,
-  } as unknown as Pool;
+  const pool = database as unknown as Pool;
 
   await withServer(async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/auth/app-pin/verify`, {
@@ -126,7 +127,7 @@ test("active database PIN grant does not bypass PIN verification", async () => {
     assert.equal(response.status, 401);
     const responseBody = await response.json() as { error?: { message?: string } };
     assert.equal(responseBody.error?.message, "The PIN is incorrect.");
-  }, database);
+  }, pool);
 });
 
 test("POST /api/auth/send-otp validates phone number payload", async () => {

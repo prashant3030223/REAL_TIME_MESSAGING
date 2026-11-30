@@ -937,69 +937,67 @@ export function createAuthRouter(
       throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
     }
 
-    const client = await database.connect();
     let outcome: "verified" | "invalid" | "cooldown" | "unset" | "unauthenticated" = "invalid";
     let verifiedUntil: string | null = null;
-    try {
-      await client.query("BEGIN");
-      const result = await client.query<{
-        user_id: string;
-        app_pin_hash: string | null;
-        app_pin_failed_attempts: number;
-        app_pin_locked_until: Date | string | null;
-      }>(
-        `SELECT account.id AS user_id, account.app_pin_hash,
-                account.app_pin_failed_attempts, account.app_pin_locked_until
-         FROM app_sessions session
-         JOIN app_users account ON account.id = session.user_id
-         WHERE session.token_hash = $1
-           AND session.revoked_at IS NULL
-           AND session.expires_at > now()
-         FOR UPDATE OF account`,
-        [hashToken(sessionToken)],
+    const result = await database.query<{
+      user_id: string;
+      app_pin_hash: string | null;
+      app_pin_failed_attempts: number;
+      app_pin_locked_until: Date | string | null;
+    }>(
+      `SELECT account.id AS user_id, account.app_pin_hash,
+              account.app_pin_failed_attempts, account.app_pin_locked_until
+       FROM app_sessions session
+       JOIN app_users account ON account.id = session.user_id
+       WHERE session.token_hash = $1
+         AND session.revoked_at IS NULL
+         AND session.expires_at > now()`,
+      [hashToken(sessionToken)],
+    );
+    const record = result.rows[0];
+    if (!record) {
+      outcome = "unauthenticated";
+    } else if (!record.app_pin_hash) {
+      outcome = "unset";
+    } else if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
+      outcome = "cooldown";
+    } else if (await verifyPassword(parsed.data.pin, record.app_pin_hash)) {
+      const grant = await database.query<{ app_pin_verified_until: Date | string }>(
+        `WITH verified_user AS (
+           UPDATE app_users
+           SET app_pin_failed_attempts = 0, app_pin_locked_until = NULL
+           WHERE id = $1
+             AND app_pin_hash = $2
+             AND (app_pin_locked_until IS NULL OR app_pin_locked_until <= now())
+           RETURNING id
+         )
+         UPDATE app_sessions
+         SET app_pin_verified_until = now() + interval '5 minutes'
+         FROM verified_user
+         WHERE token_hash = $3 AND revoked_at IS NULL AND expires_at > now()
+         RETURNING app_sessions.app_pin_verified_until`,
+        [record.user_id, record.app_pin_hash, hashToken(sessionToken)],
       );
-      const record = result.rows[0];
-      if (!record) {
-        outcome = "unauthenticated";
-      } else if (!record.app_pin_hash) {
-        outcome = "unset";
-      } else if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
-        outcome = "cooldown";
-      } else if (await verifyPassword(parsed.data.pin, record.app_pin_hash)) {
-        const grant = await client.query<{ app_pin_verified_until: Date | string }>(
-          `WITH reset_pin AS (
-             UPDATE app_users
-             SET app_pin_failed_attempts = 0, app_pin_locked_until = NULL
-             WHERE id = $1
-             RETURNING id
-           )
-           UPDATE app_sessions
-           SET app_pin_verified_until = now() + interval '5 minutes'
-           FROM reset_pin
-           WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > now()
-           RETURNING app_sessions.app_pin_verified_until`,
-          [record.user_id, hashToken(sessionToken)],
-        );
-        outcome = grant.rowCount === 1 ? "verified" : "unauthenticated";
-        const expiresAt = grant.rows[0]?.app_pin_verified_until;
-        if (expiresAt) verifiedUntil = new Date(expiresAt).toISOString();
-      } else {
-        const attempts = record.app_pin_failed_attempts + 1;
-        await client.query(
-          `UPDATE app_users
-           SET app_pin_failed_attempts = $1,
-               app_pin_locked_until = CASE WHEN $1 >= 5 THEN now() + interval '30 seconds' ELSE NULL END
-           WHERE id = $2`,
-          [attempts, record.user_id],
-        );
-        outcome = attempts >= 5 ? "cooldown" : "invalid";
-      }
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
+      outcome = grant.rowCount === 1 ? "verified" : "invalid";
+      const expiresAt = grant.rows[0]?.app_pin_verified_until;
+      if (expiresAt) verifiedUntil = new Date(expiresAt).toISOString();
+    } else {
+      const failedAttempt = await database.query<{ is_cooling_down: boolean }>(
+        `UPDATE app_users
+         SET app_pin_failed_attempts = CASE
+               WHEN app_pin_locked_until > now() THEN app_pin_failed_attempts
+               ELSE app_pin_failed_attempts + 1
+             END,
+             app_pin_locked_until = CASE
+               WHEN app_pin_locked_until > now() THEN app_pin_locked_until
+               WHEN app_pin_failed_attempts + 1 >= 5 THEN now() + interval '30 seconds'
+               ELSE NULL
+             END
+         WHERE id = $1 AND app_pin_hash = $2
+         RETURNING app_pin_locked_until > now() AS is_cooling_down`,
+        [record.user_id, record.app_pin_hash],
+      );
+      outcome = failedAttempt.rows[0]?.is_cooling_down ? "cooldown" : "invalid";
     }
     if (outcome === "unauthenticated") {
       throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");

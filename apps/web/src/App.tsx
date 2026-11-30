@@ -1631,51 +1631,11 @@ export function App() {
   const [newStoryModalOpen, setNewStoryModalOpen] = useState(false);
   const [storyMuted, setStoryMuted] = useState(false);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
-  const storyVideoPreloadRef = useRef<{
-    source: string;
-    element: HTMLVideoElement;
-  } | null>(null);
-  const releaseStoryVideoPreload = useCallback((source?: string) => {
-    const preload = storyVideoPreloadRef.current;
-    if (!preload || (source && preload.source !== source)) return;
-    preload.element.pause();
-    preload.element.removeAttribute("src");
-    preload.element.load();
-    preload.element.remove();
-    storyVideoPreloadRef.current = null;
-  }, []);
-  const preloadStoryVideo = useCallback((source?: string) => {
-    if (!source || typeof document === "undefined") return;
-    const current = storyVideoPreloadRef.current;
-    if (current?.source === source) return;
-    releaseStoryVideoPreload();
-
-    const element = document.createElement("video");
-    element.preload = "metadata";
-    element.muted = true;
-    element.playsInline = true;
-    element.onloadedmetadata = () => {
-      element.preload = "none";
-      element.pause();
-    };
-    element.setAttribute("aria-hidden", "true");
-    element.tabIndex = -1;
-    element.style.position = "fixed";
-    element.style.width = "1px";
-    element.style.height = "1px";
-    element.style.opacity = "0";
-    element.style.pointerEvents = "none";
-    element.src = source;
-    document.body.appendChild(element);
-    element.load();
-    storyVideoPreloadRef.current = { source, element };
-  }, [releaseStoryVideoPreload]);
   const storyVideoAdvanceRef = useRef<string | null>(null);
   const storyVideoStartedRef = useRef<string | null>(null);
   const storyViewerOpenedAtRef = useRef(0);
   const storyAudioRef = useRef<HTMLAudioElement | null>(null);
   const storyAudioSlideIdRef = useRef<string | null>(null);
-  useEffect(() => () => releaseStoryVideoPreload(), [releaseStoryVideoPreload]);
   const [storyActivityModalOpen, setStoryActivityModalOpen] = useState(false);
   const [msgReactionsModal, setMsgReactionsModal] = useState<ChatMessage | null>(null);
   const [msgReactionsFilter, setMsgReactionsFilter] = useState<string>("all");
@@ -4846,17 +4806,7 @@ export function App() {
       const img = new Image();
       img.src = nextUser.sl[0].img;
     }
-    const nextVideoSlide = userStories.sl
-      .slice(sIdx + 1)
-      .find((slide) => Boolean(slide.video));
-    const nextUserVideoSlide = stories
-      .slice(uIdx + 1)
-      .map((story) => story.sl.find((slide) => Boolean(slide.video)))
-      .find((slide) => slide !== undefined);
-    if (userStories.sl[sIdx]?.video) return;
-    const nextVideo = nextVideoSlide ?? nextUserVideoSlide;
-    preloadStoryVideo(getStoryPlaybackUrl(nextVideo, storyPlaybackUrls));
-  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, preloadStoryVideo, stories, storyPlaybackUrls]);
+  }, [activeStoryViewer?.userIndex, activeStoryViewer?.slideIndex, stories]);
 
   // Photo stories show for 5 seconds; video stories advance with playback.
   useEffect(() => {
@@ -5171,8 +5121,13 @@ export function App() {
         body: JSON.stringify({ pin }),
       });
       if (response.ok) {
+        const result = await response.json() as { verified?: boolean; expiresAt?: string };
+        const grantExpiresAt = typeof result.expiresAt === "string" ? Date.parse(result.expiresAt) : NaN;
+        if (result.verified !== true || !Number.isFinite(grantExpiresAt) || grantExpiresAt <= Date.now()) {
+          throw new Error("The server could not confirm the app PIN grant.");
+        }
         verifiedAppPinUserIdRef.current = currentUserId;
-        setAppPinVerifiedUntil(Date.now() + 5 * 60_000 - 5_000);
+        setAppPinVerifiedUntil(Math.max(Date.now(), grantExpiresAt - 5_000));
         return true;
       }
       const result = await response.json() as { error?: { message?: string } };
@@ -8470,10 +8425,6 @@ export function App() {
                   className="nt1"
                   onPointerEnter={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0]);
-                    preloadStoryVideo(getStoryPlaybackUrl(
-                      story.sl.find((slide) => Boolean(slide.video)),
-                      storyPlaybackUrls,
-                    ));
                   }}
                   onClick={() => {
                     if (story.sl.length) prepareStoryAudio(story.sl[0], true);
@@ -14272,18 +14223,6 @@ export function App() {
                         muted={storyMuted}
                         onPlaying={() => {
                           storyVideoStartedRef.current = storySlideKey;
-                          releaseStoryVideoPreload(videoSource);
-                          const nextVideoSlide = u.sl
-                            .slice(activeStoryViewer.slideIndex + 1)
-                            .find((slide) => Boolean(slide.video));
-                          const nextUserVideoSlide = stories
-                            .slice(activeStoryViewer.userIndex + 1)
-                            .map((story) => story.sl.find((slide) => Boolean(slide.video)))
-                            .find((slide) => slide !== undefined);
-                          preloadStoryVideo(getStoryPlaybackUrl(
-                            nextVideoSlide ?? nextUserVideoSlide,
-                            storyPlaybackUrls,
-                          ));
                         }}
                         onError={() => {
                           if (!s.id || !storyPlaybackUrls[s.id]) return;

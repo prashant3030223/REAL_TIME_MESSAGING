@@ -906,9 +906,17 @@ export function createAuthRouter(
     if (!database && process.env.NODE_ENV !== "test") databaseRequired(database);
     const parsed = appPinSchema.safeParse(request.body);
     if (!parsed.success) throw new ApiError(400, "INVALID_PIN", "Enter a valid 4-digit PIN.");
-    const userId = await authenticatedAccountUserId(request, database);
 
     if (!database) {
+      const userId = await authenticatedAccountUserId(request, database);
+      const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+      if (sessionToken && (inMemoryAppPinVerifiedSessions.get(sessionToken) ?? 0) > Date.now()) {
+        response.status(200).json({
+          verified: true,
+          expiresAt: new Date(inMemoryAppPinVerifiedSessions.get(sessionToken)!).toISOString(),
+        });
+        return;
+      }
       const record = inMemoryAppPinFailures.get(userId) ?? { attempts: 0, lockedUntil: 0 };
       if (record.lockedUntil > Date.now()) {
         throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
@@ -925,36 +933,71 @@ export function createAuthRouter(
         throw new ApiError(record.lockedUntil ? 429 : 401, "INVALID_PIN", "The PIN is incorrect.");
       }
       inMemoryAppPinFailures.delete(userId);
-      const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      if (sessionToken) inMemoryAppPinVerifiedSessions.set(sessionToken, Date.now() + 5 * 60_000);
-      response.status(200).json({ verified: true });
+      const verifiedUntil = Date.now() + 5 * 60_000;
+      if (sessionToken) inMemoryAppPinVerifiedSessions.set(sessionToken, verifiedUntil);
+      response.status(200).json({ verified: true, expiresAt: new Date(verifiedUntil).toISOString() });
       return;
     }
 
+    const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (!sessionToken || !/^[A-Za-z0-9_-]{43}$/.test(sessionToken)) {
+      throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
+    }
+
     const client = await database.connect();
-    let outcome: "verified" | "invalid" | "cooldown" | "unset" = "invalid";
+    let outcome: "verified" | "invalid" | "cooldown" | "unset" | "unauthenticated" = "invalid";
+    let verifiedUntil: string | null = null;
     try {
       await client.query("BEGIN");
       const result = await client.query<{
+        user_id: string;
         app_pin_hash: string | null;
         app_pin_failed_attempts: number;
         app_pin_locked_until: Date | string | null;
+        app_pin_verified_until: Date | string | null;
       }>(
-        `SELECT app_pin_hash, app_pin_failed_attempts, app_pin_locked_until
-         FROM app_users WHERE id = $1 FOR UPDATE`,
-        [userId],
+        `SELECT account.id AS user_id, account.app_pin_hash,
+                account.app_pin_failed_attempts, account.app_pin_locked_until,
+                session.app_pin_verified_until
+         FROM app_sessions session
+         JOIN app_users account ON account.id = session.user_id
+         WHERE session.token_hash = $1
+           AND session.revoked_at IS NULL
+           AND session.expires_at > now()
+         FOR UPDATE OF account`,
+        [hashToken(sessionToken)],
       );
       const record = result.rows[0];
-      if (!record?.app_pin_hash) {
+      if (!record) {
+        outcome = "unauthenticated";
+      } else if (!record.app_pin_hash) {
         outcome = "unset";
+      } else if (
+        record.app_pin_verified_until &&
+        new Date(record.app_pin_verified_until).getTime() > Date.now()
+      ) {
+        outcome = "verified";
+        verifiedUntil = new Date(record.app_pin_verified_until).toISOString();
       } else if (record.app_pin_locked_until && new Date(record.app_pin_locked_until).getTime() > Date.now()) {
         outcome = "cooldown";
       } else if (await verifyPassword(parsed.data.pin, record.app_pin_hash)) {
-        await client.query(
-          "UPDATE app_users SET app_pin_failed_attempts = 0, app_pin_locked_until = NULL WHERE id = $1",
-          [userId],
+        const grant = await client.query<{ app_pin_verified_until: Date | string }>(
+          `WITH reset_pin AS (
+             UPDATE app_users
+             SET app_pin_failed_attempts = 0, app_pin_locked_until = NULL
+             WHERE id = $1
+             RETURNING id
+           )
+           UPDATE app_sessions
+           SET app_pin_verified_until = now() + interval '5 minutes'
+           FROM reset_pin
+           WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > now()
+           RETURNING app_sessions.app_pin_verified_until`,
+          [record.user_id, hashToken(sessionToken)],
         );
-        outcome = "verified";
+        outcome = grant.rowCount === 1 ? "verified" : "unauthenticated";
+        const expiresAt = grant.rows[0]?.app_pin_verified_until;
+        if (expiresAt) verifiedUntil = new Date(expiresAt).toISOString();
       } else {
         const attempts = record.app_pin_failed_attempts + 1;
         await client.query(
@@ -962,7 +1005,7 @@ export function createAuthRouter(
            SET app_pin_failed_attempts = $1,
                app_pin_locked_until = CASE WHEN $1 >= 5 THEN now() + interval '30 seconds' ELSE NULL END
            WHERE id = $2`,
-          [attempts, userId],
+          [attempts, record.user_id],
         );
         outcome = attempts >= 5 ? "cooldown" : "invalid";
       }
@@ -973,23 +1016,16 @@ export function createAuthRouter(
     } finally {
       client.release();
     }
+    if (outcome === "unauthenticated") {
+      throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
+    }
     if (outcome === "cooldown") {
       throw new ApiError(429, "PIN_COOLDOWN", "Too many incorrect PIN attempts. Try again in 30 seconds.");
     }
     if (outcome === "unset") throw new ApiError(400, "APP_PIN_NOT_SET", "Set an app PIN before unlocking.");
     if (outcome === "invalid") throw new ApiError(401, "INVALID_PIN", "The PIN is incorrect.");
-    const sessionToken = request.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    if (!sessionToken) throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
-    const grant = await database.query(
-      `UPDATE app_sessions
-       SET app_pin_verified_until = now() + interval '5 minutes'
-       WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`,
-      [hashToken(sessionToken)],
-    );
-    if (grant.rowCount !== 1) {
-      throw new ApiError(401, "UNAUTHENTICATED", "Sign in to unlock protected chats.");
-    }
-    response.status(200).json({ verified: true });
+    if (!verifiedUntil) throw new ApiError(500, "PIN_GRANT_FAILED", "Could not confirm the app PIN grant.");
+    response.status(200).json({ verified: true, expiresAt: verifiedUntil });
   });
 
   router.put("/app-pin", limiter, async (request, response) => {

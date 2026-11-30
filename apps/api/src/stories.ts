@@ -507,97 +507,99 @@ export function createStoriesRouter(
   router.get("/", async (request, response, next) => {
     try {
       const userId = await getUserId(request);
-      const expiredStories = await database!.query<{
-        ownerId: string;
-        video: string | null;
-      }>(
-        `DELETE FROM app_stories
-         WHERE expires_at <= now()
-         RETURNING owner_user_id AS "ownerId",
-           CASE
-             WHEN content->>'video' ~* '^/api/stories/media/[0-9a-f-]{36}/[0-9a-f-]{36}$'
-             THEN content->>'video'
-             ELSE NULL
-           END AS video`,
-      );
+      const [expiredStories, result] = await Promise.all([
+        database!.query<{
+          ownerId: string;
+          video: string | null;
+        }>(
+          `DELETE FROM app_stories
+           WHERE expires_at <= now()
+           RETURNING owner_user_id AS "ownerId",
+             CASE
+               WHEN content->>'video' ~* '^/api/stories/media/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+               THEN content->>'video'
+               ELSE NULL
+             END AS video`,
+        ),
+        database!.query<{
+          id: string;
+          ownerId: string;
+          ownerName: string;
+          ownerAvatar: string | null;
+          username: string;
+          story: Record<string, unknown>;
+          createdAt: Date | string;
+          seen: boolean;
+          viewers: unknown[];
+        }>(
+          `SELECT story.id, story.owner_user_id AS "ownerId",
+                  owner.display_name AS "ownerName", owner.username, owner.avatar AS "ownerAvatar",
+                  CASE
+                    WHEN story.content->>'video' LIKE 'data:video/%;base64,%'
+                    THEN jsonb_set(
+                      story.content,
+                      '{video}',
+                      to_jsonb('/api/stories/legacy-media/' || story.id::text)
+                    )
+                    ELSE story.content
+                  END AS story,
+                  story.created_at AS "createdAt",
+                  (view.story_id IS NOT NULL) AS seen,
+                  COALESCE(
+                    (
+                      SELECT json_agg(
+                        json_build_object(
+                          'id', v_user.id,
+                          'name', v_user.display_name,
+                          'username', v_user.username,
+                          'avatar', v_user.avatar,
+                          'viewedAt', view_sub.viewed_at
+                        ) ORDER BY view_sub.viewed_at DESC
+                      )
+                      FROM app_story_views view_sub
+                      JOIN app_users v_user ON v_user.id = view_sub.viewer_user_id
+                      WHERE view_sub.story_id = story.id
+                        AND story.owner_user_id = $1
+                    ),
+                    '[]'::json
+                  ) AS viewers
+           FROM app_stories story
+           JOIN app_users owner ON owner.id = story.owner_user_id
+           LEFT JOIN app_story_views view
+             ON view.story_id = story.id AND view.viewer_user_id = $1
+           WHERE story.expires_at > now()
+             AND (
+               story.owner_user_id = $1
+               OR EXISTS (
+                 SELECT 1
+                 FROM app_user_connections connection
+                 WHERE connection.user_low = LEAST(story.owner_user_id, $1::uuid)
+                   AND connection.user_high = GREATEST(story.owner_user_id, $1::uuid)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM app_user_blocks block
+                     WHERE (block.blocker_id = story.owner_user_id AND block.blocked_id = $1)
+                        OR (block.blocker_id = $1 AND block.blocked_id = story.owner_user_id)
+                   )
+                   AND (
+                     COALESCE(story.content->>'audience', 'connections') = 'connections'
+                     OR EXISTS (
+                       SELECT 1 FROM app_user_close_friends close_friend
+                       WHERE close_friend.owner_user_id = story.owner_user_id
+                         AND close_friend.friend_user_id = $1
+                     )
+                   )
+               )
+             )
+           ORDER BY (story.owner_user_id = $1) DESC, story.created_at ASC`,
+          [userId],
+        ),
+      ]);
       void Promise.all(expiredStories.rows.map((story) => deleteStoryVideo(story.ownerId, story.video)))
         .catch((error: unknown) => {
           logger.error({
             errorName: error instanceof Error ? error.name : "UnknownError",
           }, "Failed to clean up expired story videos");
         });
-      const result = await database!.query<{
-        id: string;
-        ownerId: string;
-        ownerName: string;
-        ownerAvatar: string | null;
-        username: string;
-        story: Record<string, unknown>;
-        createdAt: Date | string;
-        seen: boolean;
-        viewers: unknown[];
-      }>(
-        `SELECT story.id, story.owner_user_id AS "ownerId",
-                owner.display_name AS "ownerName", owner.username, owner.avatar AS "ownerAvatar",
-                CASE
-                  WHEN story.content->>'video' LIKE 'data:video/%;base64,%'
-                  THEN jsonb_set(
-                    story.content,
-                    '{video}',
-                    to_jsonb('/api/stories/legacy-media/' || story.id::text)
-                  )
-                  ELSE story.content
-                END AS story,
-                story.created_at AS "createdAt",
-                (view.story_id IS NOT NULL) AS seen,
-                COALESCE(
-                  (
-                    SELECT json_agg(
-                      json_build_object(
-                        'id', v_user.id,
-                        'name', v_user.display_name,
-                        'username', v_user.username,
-                        'avatar', v_user.avatar,
-                        'viewedAt', view_sub.viewed_at
-                      ) ORDER BY view_sub.viewed_at DESC
-                    )
-                    FROM app_story_views view_sub
-                    JOIN app_users v_user ON v_user.id = view_sub.viewer_user_id
-                    WHERE view_sub.story_id = story.id
-                      AND story.owner_user_id = $1
-                  ),
-                  '[]'::json
-                ) AS viewers
-         FROM app_stories story
-         JOIN app_users owner ON owner.id = story.owner_user_id
-         LEFT JOIN app_story_views view
-           ON view.story_id = story.id AND view.viewer_user_id = $1
-         WHERE story.expires_at > now()
-           AND (
-             story.owner_user_id = $1
-             OR EXISTS (
-               SELECT 1
-               FROM app_user_connections connection
-               WHERE connection.user_low = LEAST(story.owner_user_id, $1::uuid)
-                 AND connection.user_high = GREATEST(story.owner_user_id, $1::uuid)
-                 AND NOT EXISTS (
-                   SELECT 1 FROM app_user_blocks block
-                   WHERE (block.blocker_id = story.owner_user_id AND block.blocked_id = $1)
-                      OR (block.blocker_id = $1 AND block.blocked_id = story.owner_user_id)
-                 )
-                 AND (
-                   COALESCE(story.content->>'audience', 'connections') = 'connections'
-                   OR EXISTS (
-                     SELECT 1 FROM app_user_close_friends close_friend
-                     WHERE close_friend.owner_user_id = story.owner_user_id
-                       AND close_friend.friend_user_id = $1
-                   )
-                 )
-             )
-           )
-         ORDER BY (story.owner_user_id = $1) DESC, story.created_at ASC`,
-        [userId],
-      );
       const stories = await Promise.all(result.rows.map(async (row) => {
         const video = row.story["video"];
         const story = typeof video === "string" && LEGACY_STORY_VIDEO_DATA_URL.test(video)

@@ -36,6 +36,17 @@ export function formatConversationTimestamp(timestamp: string | undefined, now =
   const date = parseTimestamp(timestamp);
   if (!date) return timestamp;
 
+  const elapsedMinutes = Math.max(0, Math.floor((now.getTime() - date.getTime()) / 60_000));
+  if (elapsedMinutes < 1) return "<1 min ago";
+  if (elapsedMinutes < 60) return `${elapsedMinutes} min ago`;
+  if (elapsedMinutes < 24 * 60) {
+    const elapsedHours = Math.floor(elapsedMinutes / 60);
+    const remainingMinutes = elapsedMinutes % 60;
+    return remainingMinutes
+      ? `${elapsedHours} hr ${remainingMinutes} min ago`
+      : `${elapsedHours} hr ago`;
+  }
+
   if (isSameLocalDay(date, now)) {
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }

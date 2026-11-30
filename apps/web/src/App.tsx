@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
-import { ChevronDown, Clock3, Copy, Download, Eye, MessageCircle, Phone, PhoneOff, Plus, Send, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronDown, Clock3, Copy, Download, Eye, MessageCircle, Phone, PhoneOff, Plus, Send, SkipForward, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
 import { soundFx, triggerHaptic } from "./services/soundFx.js";
 import { realtime } from "./services/realtime.js";
 import {
@@ -189,6 +189,7 @@ export interface ChatItem {
   on: number;
   last: string;
   t: string;
+  lastMessageAt?: string;
   u: number;
   type: "dm" | "group" | "locked";
   stat: string;
@@ -1252,6 +1253,14 @@ export function App() {
     const timer = window.setInterval(() => setLastSeenClock(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
+  useEffect(() => {
+    const now = new Date(lastSeenClock);
+    setChats((previous) => previous.map((chat) => {
+      if (!chat.lastMessageAt) return chat;
+      const timestamp = formatConversationTimestamp(chat.lastMessageAt, now);
+      return chat.t === timestamp ? chat : { ...chat, t: timestamp };
+    }));
+  }, [lastSeenClock]);
 
   // Real browser network connection state
   const [isOffline, setIsOffline] = useState(typeof navigator !== "undefined" ? !navigator.onLine : false);
@@ -1524,6 +1533,10 @@ export function App() {
     type: "voice" | "video";
     callerUserId?: string;
     callerAvatar?: string;
+  } | null>(null);
+  const [pendingIncomingQuickReply, setPendingIncomingQuickReply] = useState<{
+    chatId: number;
+    text: string;
   } | null>(null);
   const incomingCallRef = useRef(incomingCall);
   incomingCallRef.current = incomingCall;
@@ -1932,6 +1945,7 @@ export function App() {
     });
 
     // 2. Also send as a Direct Message (Chat Message) in Chats view with story reference
+    const sentAt = new Date().toISOString();
     const replyMsg: ChatMessage = {
       id: "msg_" + Date.now(),
       type: "me",
@@ -1953,7 +1967,8 @@ export function App() {
           return {
             ...c,
             last: `You: ${trimmed}`,
-            t: "now",
+            t: formatConversationTimestamp(sentAt, new Date(lastSeenClock)),
+            lastMessageAt: sentAt,
             msgs: [...c.msgs, replyMsg],
           };
         }
@@ -1968,7 +1983,8 @@ export function App() {
           i: authorName[0]!.toUpperCase(),
           on: 1,
           last: `You: ${trimmed}`,
-          t: "now",
+          t: formatConversationTimestamp(sentAt, new Date(lastSeenClock)),
+          lastMessageAt: sentAt,
           u: 0,
           type: "dm",
           stat: "Online",
@@ -2469,6 +2485,11 @@ export function App() {
       ([cName]) => normalizeConnectionIdentity(cName) === clean
     );
   };
+  const isConnectedWithChat = (chat: ChatItem): boolean => {
+    const peer = platformUsers.find((user) => user.id === chat.peerUserId);
+    return [peer?.username, peer?.displayName, chat.peerUsername, chat.n]
+      .some((identity) => isConnectedWith(identity));
+  };
 
   const isUserRequested = (u: PlatformUser | string): boolean => {
     const check = (val?: string) => {
@@ -2798,6 +2819,7 @@ export function App() {
                 lastMessage?.timestamp || conversation.updatedAt,
                 new Date(lastSeenClock),
               ),
+              lastMessageAt: lastMessage?.timestamp || conversation.updatedAt,
               u: conversation.unreadCount || 0,
               type: conversation.isLocked || conversation.type === "locked"
                 ? "locked"
@@ -2999,6 +3021,13 @@ export function App() {
   const whiteboardRestoreGenerationRef = useRef(0);
   const canvasUndoStack = useRef<ImageData[]>([]);
   const canvasRedoStack = useRef<ImageData[]>([]);
+  const [canvasHistory, setCanvasHistory] = useState({ undo: 0, redo: 0 });
+  const refreshCanvasHistory = useCallback(() => {
+    setCanvasHistory({
+      undo: canvasUndoStack.current.length,
+      redo: canvasRedoStack.current.length,
+    });
+  }, []);
   const isDrawing = useRef(false);
   const lastPos = useRef<[number, number]>([0, 0]);
   const whiteboardStrokeIdRef = useRef<string | null>(null);
@@ -3238,13 +3267,15 @@ export function App() {
       canvas.height = height;
       canvas.getContext("2d")?.drawImage(previousCanvas, 0, 0, width, height);
       canvasUndoStack.current = [];
+      canvasRedoStack.current = [];
+      refreshCanvasHistory();
     };
 
     const observer = new ResizeObserver(resizeCanvas);
     observer.observe(viewport);
     resizeCanvas();
     return () => observer.disconnect();
-  }, [wsTab]);
+  }, [refreshCanvasHistory, wsTab]);
 
   useEffect(() => {
     if (wsTab !== "board" || !workspaceStateReady) return;
@@ -3596,6 +3627,9 @@ export function App() {
         pollData: msg.pollData,
         linkPreviewDisabled: msg.linkPreviewDisabled === true,
       };
+      const receivedAt = typeof msg.createdAt === "string" && !Number.isNaN(Date.parse(msg.createdAt))
+        ? msg.createdAt
+        : new Date().toISOString();
 
       const incomingConversationId = String(msg.conversationId || "");
       const incomingChat = chatsRef.current.find((chat) =>
@@ -3624,7 +3658,8 @@ export function App() {
             return {
               ...c,
               last: newMsg.text,
-              t: formatConversationTimestamp(new Date().toISOString(), new Date(lastSeenClock)),
+              t: formatConversationTimestamp(receivedAt, new Date(lastSeenClock)),
+              lastMessageAt: receivedAt,
               u: isCurrent ? 0 : (c.u || 0) + (isChatMuted(c) ? 0 : 1),
               msgs: [...c.msgs, newMsg],
             };
@@ -3643,7 +3678,8 @@ export function App() {
             i: chatTarget[0]!.toUpperCase(),
             on: 1,
             last: newMsg.text,
-            t: formatConversationTimestamp(new Date().toISOString(), new Date(lastSeenClock)),
+            t: formatConversationTimestamp(receivedAt, new Date(lastSeenClock)),
+            lastMessageAt: receivedAt,
             u: 1,
             type: "dm",
             stat: "Online",
@@ -4806,6 +4842,20 @@ export function App() {
     });
   }, [stories]);
 
+  const handleStorySkipAll = useCallback((e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setActiveStoryViewer((previous) => {
+      if (!previous) return null;
+      let nextUserIndex = previous.userIndex + 1;
+      while (nextUserIndex < stories.length && !stories[nextUserIndex]?.sl.length) {
+        nextUserIndex++;
+      }
+      return nextUserIndex < stories.length
+        ? { userIndex: nextUserIndex, slideIndex: 0, progress: 0, paused: false }
+        : null;
+    });
+  }, [stories]);
+
   const advanceStoryVideo = () => {
     if (!activeStoryViewer) return;
     const activeSlide = stories[activeStoryViewer.userIndex]?.sl[activeStoryViewer.slideIndex];
@@ -5274,7 +5324,7 @@ export function App() {
         : "Could not verify this connection. Refresh and try again.");
       return;
     }
-    if (chat.type === "dm" && chat.id !== 0 && !isConnectedWith(chat.nick || chat.n)) {
+    if (chat.type === "dm" && chat.id !== 0 && !isConnectedWithChat(chat)) {
       showToast(`Cannot schedule messages without connecting with ${chat.n} first.`);
       return;
     }
@@ -5483,7 +5533,7 @@ export function App() {
     if (
       currentChat.type === "dm" &&
       currentChat.id !== 0 &&
-      !isConnectedWith(currentChat.nick || currentChat.n)
+      !isConnectedWithChat(currentChat)
     ) {
       showToast(`Cannot send messages without connecting! Connect with ${currentChat.n} first.`);
       soundFx.playCallEnd();
@@ -5505,6 +5555,7 @@ export function App() {
       )
     );
 
+    const sentAt = new Date().toISOString();
     const newMsg: ChatMessage = {
       id: createUuid(),
       type: "me",
@@ -5538,7 +5589,8 @@ export function App() {
           return {
             ...c,
             last: "You: " + (text || (messageFields.image ? "Photo" : "Attachment")),
-            t: formatConversationTimestamp(new Date().toISOString(), new Date(lastSeenClock)),
+            t: formatConversationTimestamp(sentAt, new Date(lastSeenClock)),
+            lastMessageAt: sentAt,
             msgs: [...c.msgs, newMsg],
           };
         }
@@ -6426,6 +6478,7 @@ export function App() {
     }
 
     const id = result.message.id;
+    const messageAt = result.message.createdAt || new Date().toISOString();
     const time = result.message.createdAt
       ? formatCallTimestamp(result.message.createdAt)
       : getNow();
@@ -6437,7 +6490,8 @@ export function App() {
       return {
         ...chat,
         last: summary,
-        t: getNow(),
+        t: formatConversationTimestamp(messageAt, new Date(lastSeenClock)),
+        lastMessageAt: messageAt,
         msgs: [...chat.msgs, message],
       };
     }));
@@ -6565,19 +6619,45 @@ export function App() {
       return;
     }
 
+    setPendingIncomingQuickReply({ chatId: callerChat.id, text });
     handleDeclineIncomingCall();
     setActiveTab("chats");
     handleSelectChat(callerChat);
-    setInputText(text);
-    showToast("Quick reply added to the message box.");
   };
+
+  useEffect(() => {
+    if (
+      !pendingIncomingQuickReply ||
+      activeTab !== "chats" ||
+      currentChat.id !== pendingIncomingQuickReply.chatId
+    ) return;
+    const { text } = pendingIncomingQuickReply;
+    setPendingIncomingQuickReply(null);
+    void handleSendMessage({ text });
+  }, [activeTab, currentChat.id, pendingIncomingQuickReply]);
 
   const handleRemindMe = () => {
     if (!incomingCall) return;
     const callerName = incomingCall.callerName;
-    handleDeclineIncomingCall();
-    setCallReminder({ callerName, remindAt: Date.now() + 5 * 60 * 1000 });
-    showToast(`I'll remind you to call ${callerName} back in 5 minutes.`);
+    const reminderMinutes = new Map([
+      ["In 5 minutes", 5],
+      ["In 15 minutes", 15],
+      ["In 30 minutes", 30],
+      ["In 1 hour", 60],
+    ]);
+    setDialogState({
+      open: true,
+      title: "When should we remind you?",
+      description: `Choose when to call ${callerName} back.`,
+      options: [...reminderMinutes.keys()],
+      onOk: (choice) => {
+        const minutes = reminderMinutes.get(choice);
+        if (!minutes) return;
+        handleDeclineIncomingCall();
+        setCallReminder({ callerName, remindAt: Date.now() + minutes * 60 * 1000 });
+        showToast(`I'll remind you to call ${callerName} back in ${choice.replace("In ", "")}.`);
+      },
+    });
   };
 
   useEffect(() => {
@@ -6626,7 +6706,7 @@ export function App() {
         : "Could not verify this connection. Refresh and try again.");
       return;
     }
-    if (!isGroupCall && !isConnectedWith(name)) {
+    if (!isGroupCall && !(matchedChat ? isConnectedWithChat(matchedChat) : isConnectedWith(name))) {
       showToast(`You must be connected with ${name} to call. Connect first!`);
       soundFx.playCallEnd();
       return;
@@ -6827,6 +6907,7 @@ export function App() {
         canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
         if (canvasUndoStack.current.length > 20) canvasUndoStack.current.shift();
         canvasRedoStack.current = [];
+        refreshCanvasHistory();
       }
     }
     drawStroke(pt[0], pt[1]);
@@ -6868,6 +6949,7 @@ export function App() {
       canvasRedoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
       if (canvasRedoStack.current.length > 20) canvasRedoStack.current.shift();
       ctx.putImageData(prev, 0, 0);
+      refreshCanvasHistory();
       publishWhiteboardSnapshot(c);
     }
   };
@@ -6881,6 +6963,7 @@ export function App() {
       canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
       if (canvasUndoStack.current.length > 20) canvasUndoStack.current.shift();
       ctx.putImageData(next, 0, 0);
+      refreshCanvasHistory();
       publishWhiteboardSnapshot(c);
     }
   };
@@ -6893,6 +6976,7 @@ export function App() {
       canvasUndoStack.current.push(ctx.getImageData(0, 0, c.width, c.height));
       if (canvasUndoStack.current.length > 20) canvasUndoStack.current.shift();
       canvasRedoStack.current = [];
+      refreshCanvasHistory();
       ctx.clearRect(0, 0, c.width, c.height);
       clearPersistedWhiteboard();
       updateWhiteboardSnapshot(null);
@@ -6900,6 +6984,31 @@ export function App() {
       showToast("Canvas cleared");
     }
   };
+
+  useEffect(() => {
+    const handleWhiteboardShortcut = (event: KeyboardEvent) => {
+      if (activeTab !== "workspace" || wsTab !== "board") return;
+      if ((!event.metaKey && !event.ctrlKey) || event.altKey) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.matches("input, textarea, select"))
+      ) return;
+
+      const key = event.key.toLowerCase();
+      if (key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) handleRedoCanvas();
+        else handleUndoCanvas();
+      } else if (key === "y" && event.ctrlKey) {
+        event.preventDefault();
+        handleRedoCanvas();
+      }
+    };
+
+    window.addEventListener("keydown", handleWhiteboardShortcut);
+    return () => window.removeEventListener("keydown", handleWhiteboardShortcut);
+  }, [activeTab, wsTab, canvasHistory, handleUndoCanvas, handleRedoCanvas]);
 
   const handleExportCanvas = () => {
     const c = canvasRef.current;
@@ -7151,6 +7260,7 @@ export function App() {
       }
 
       const id = result.message.id;
+      const messageAt = result.message.createdAt || new Date().toISOString();
       const time = result.message.createdAt
         ? formatCallTimestamp(result.message.createdAt)
         : getNow();
@@ -7167,7 +7277,8 @@ export function App() {
         avatar: user.avatar || existingChat?.avatar,
         on: online ? 1 : 0,
         last: text,
-        t: "now",
+        t: formatConversationTimestamp(messageAt, new Date(lastSeenClock)),
+        lastMessageAt: messageAt,
         u: 0,
         type: "dm",
         stat: online ? "Online" : "Offline",
@@ -7185,7 +7296,8 @@ export function App() {
           peerUserId: user.id,
           peerUsername: user.username,
           last: `You: ${text}`,
-          t: "now",
+          t: formatConversationTimestamp(messageAt, new Date(lastSeenClock)),
+          lastMessageAt: messageAt,
           msgs: base.msgs.some((item) => item.id === id) ? base.msgs : [...base.msgs, message],
         };
         return [
@@ -7334,6 +7446,7 @@ export function App() {
       return;
     }
 
+    const createdAt = new Date().toISOString();
     const newChat: ChatItem = {
       id: Date.now(),
       conversationId,
@@ -7345,7 +7458,8 @@ export function App() {
       i: cleanName[0]!.toUpperCase(),
       on: isContactOnline(cleanName) ? 1 : 0,
       last: "Chat started",
-      t: "now",
+      t: formatConversationTimestamp(createdAt, new Date(lastSeenClock)),
+      lastMessageAt: createdAt,
       u: 0,
       type: "dm",
       stat: isContactOnline(cleanName) ? "Online" : "Offline",
@@ -7395,6 +7509,7 @@ export function App() {
         throw new Error(result.error?.message || "Could not create the group.");
       }
 
+      const createdAt = new Date().toISOString();
       const group: ChatItem = {
         id: Date.now(),
         conversationId: conversation.id,
@@ -7403,7 +7518,8 @@ export function App() {
         i: conversation.name[0]?.toUpperCase() || "G",
         on: 0,
         last: "Group created",
-        t: "now",
+        t: formatConversationTimestamp(createdAt, new Date(lastSeenClock)),
+        lastMessageAt: createdAt,
         u: 0,
         type: "group",
         stat: formatGroupOnlineCount(getOnlineGroupMemberCount(conversation.members, onlineUsersSet)),
@@ -8267,7 +8383,6 @@ export function App() {
                       <span className={`ell ${c.type !== "locked" && typingConversationIds.has(String(c.conversationId || c.id)) ? "typing-preview" : ""}`}>
                         {c.type === "locked" ? "Locked chat" : c.blocked ? "Blocked" : typingConversationIds.has(String(c.conversationId || c.id)) ? "typing…" : c.last}
                       </span>
-                      {c.type !== "locked" && <span>· {c.t}</span>}
                     </div>
                   </div>
                   {c.mute && <span className="mu" aria-label="Muted">🔕</span>}
@@ -8396,7 +8511,7 @@ export function App() {
                 : currentChat.type === "dm" &&
                   currentChat.id !== 0 &&
                   connectionListStatus === "ready" &&
-                  !isConnectedWith(currentChat.nick || currentChat.n)
+                  !isConnectedWithChat(currentChat)
                 ? "🔒 Not connected"
                 : currentChat.type === "group"
                 ? formatGroupOnlineCount(currentGroupOnlineCount)
@@ -8819,7 +8934,7 @@ export function App() {
           currentChat.type === "dm" &&
           currentChat.id !== 0 &&
           connectionListStatus === "ready" &&
-          !isConnectedWith(currentChat.nick || currentChat.n) ? (
+          !isConnectedWithChat(currentChat) ? (
           <div
             className="comp glass"
             style={{
@@ -10541,8 +10656,8 @@ export function App() {
                     aria-label="Brush width"
                   />
 
-                  <button onClick={handleUndoCanvas}>↶ Undo</button>
-                  <button onClick={handleRedoCanvas}>↷ Redo</button>
+                  <button onClick={handleUndoCanvas} disabled={canvasHistory.undo === 0} title="Undo (Ctrl/Cmd+Z)">↶ Undo</button>
+                  <button onClick={handleRedoCanvas} disabled={canvasHistory.redo === 0} title="Redo (Ctrl/Cmd+Shift+Z)">↷ Redo</button>
                   <button onClick={handleAddStickyCard}>＋ Card</button>
                   <button onClick={handleClearCanvas}>Clear</button>
                   <button onClick={handleExportCanvas}>Export PNG</button>
@@ -11716,13 +11831,15 @@ export function App() {
                   key={c.id}
                   className="li"
                   onClick={() => {
+                    const forwardedAt = new Date().toISOString();
                     setChats((prev) =>
                       prev.map((item) =>
                         item.id === c.id
                           ? {
                               ...item,
                               last: "You: " + forwardModalMsg.text,
-                              t: "now",
+                              t: formatConversationTimestamp(forwardedAt, new Date(lastSeenClock)),
+                              lastMessageAt: forwardedAt,
                               msgs: [
                                 ...item.msgs,
                                 {
@@ -13133,6 +13250,22 @@ export function App() {
                 <Clock3 size={15} />
                 <span>Remind me</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setDialogState({
+                  open: true,
+                  title: "Send a quick reply",
+                  description: "Your reply will be sent when you confirm.",
+                  inputPlaceholder: "Write a message",
+                  okLabel: "Send reply",
+                  onOk: (text) => {
+                    if (text.trim()) handleQuickReplyToIncomingCaller(text.trim());
+                  },
+                })}
+              >
+                <Send size={15} />
+                <span>Custom reply</span>
+              </button>
             </div>
             <div className="incoming-call-quick-replies" aria-label="Quick replies">
               {["Can't talk now", "I'll call you back", "Call me later"].map((reply) => (
@@ -14197,6 +14330,14 @@ export function App() {
                           {storyMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
                         </button>
                       )}
+                      <button
+                        className="story-header-btn"
+                        onClick={handleStorySkipAll}
+                        aria-label="Skip all stories from this person"
+                        title="Skip all"
+                      >
+                        <SkipForward size={16} />
+                      </button>
                       <button
                         className="story-header-btn story-close-btn"
                         onClick={(e) => {

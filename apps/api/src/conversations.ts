@@ -66,10 +66,12 @@ const UpdateConversationPreferencesSchema = z.object({
   isMuted: z.boolean().optional(),
   mutedUntil: z.string().datetime().nullable().optional(),
   accentColorId: z.enum(["pink", "green", "indigo", "amber"]).nullable().optional(),
+  nickname: z.string().trim().max(80).nullable().optional(),
 }).strict().refine((value) =>
   value.isMuted !== undefined ||
   value.mutedUntil !== undefined ||
-  value.accentColorId !== undefined
+  value.accentColorId !== undefined ||
+  value.nickname !== undefined
 );
 const MessageReactionSchema = z.object({
   emoji: z.string().min(1).max(64),
@@ -1171,6 +1173,7 @@ export function createConversationsRouter(
         is_muted: boolean;
         muted_until: Date | string | null;
         accent_color_id: string | null;
+        nickname: string | null;
         members: Array<{
           id: string;
           name: string;
@@ -1203,7 +1206,7 @@ export function createConversationsRouter(
                 c.group_permissions, c.updated_at,
                 own.role AS current_user_role, own.is_locked,
                 own.is_muted AND (own.muted_until IS NULL OR own.muted_until > now()) AS is_muted,
-                own.muted_until, own.accent_color_id, group_members.members,
+                own.muted_until, own.accent_color_id, own.nickname, group_members.members,
                 peer.id AS peer_user_id, peer.username AS peer_username, peer.display_name AS peer_name,
                 peer.avatar AS peer_avatar, peer.phone AS peer_phone,
                 peer.last_seen_at AS peer_last_seen_at,
@@ -1285,6 +1288,7 @@ export function createConversationsRouter(
         isMuted: row.is_muted,
         ...(row.muted_until ? { mutedUntil: new Date(row.muted_until).toISOString() } : {}),
         ...(row.accent_color_id ? { accentColorId: row.accent_color_id } : {}),
+        nickname: row.nickname,
         disappearingTimerHours: row.disappearing_timer_hours,
         ...(row.type === "group"
           ? { groupPermissions: GroupPermissionsSchema.parse(row.group_permissions ?? DEFAULT_GROUP_PERMISSIONS) }
@@ -1638,17 +1642,21 @@ export function createConversationsRouter(
       if (parsed.data.accentColorId !== undefined) {
         addAssignment("accent_color_id", parsed.data.accentColorId);
       }
+      if (parsed.data.nickname !== undefined) {
+        addAssignment("nickname", parsed.data.nickname);
+      }
       values.push(conversationId, userId);
       const result = await database.query<{
         is_muted: boolean;
         muted_until: Date | string | null;
         accent_color_id: string | null;
+        nickname: string | null;
       }>(
         `UPDATE app_conversation_members
          SET ${assignments.join(", ")}
          WHERE conversation_id = $${values.length - 1} AND user_id = $${values.length}
          RETURNING is_muted AND (muted_until IS NULL OR muted_until > now()) AS is_muted,
-                   muted_until, accent_color_id`,
+                   muted_until, accent_color_id, nickname`,
         values,
       );
       const row = result.rows[0];
@@ -1660,6 +1668,7 @@ export function createConversationsRouter(
         isMuted: row.is_muted,
         mutedUntil: row.muted_until ? new Date(row.muted_until).toISOString() : null,
         accentColorId: row.accent_color_id,
+        nickname: row.nickname,
       });
     } catch (error) {
       next(error);

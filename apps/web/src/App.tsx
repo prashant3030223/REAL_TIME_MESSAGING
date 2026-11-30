@@ -2880,7 +2880,9 @@ export function App() {
               conversationId: conversation.id,
               peerUserId: conversation.peerUserId,
               peerUsername: conversation.peerUsername,
-              nick: local?.nick,
+              nick: "nickname" in conversation
+                ? (typeof conversation.nickname === "string" ? conversation.nickname : undefined)
+                : local?.nick,
               blocked: conversation.peerUserId
                 ? (blockedPeerIdsRef.current.has(conversation.peerUserId) ? 1 : 0)
                 : local?.blocked,
@@ -5359,6 +5361,32 @@ export function App() {
       showToast(result.isMuted ? "Messages muted" : "Messages unmuted");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not update mute settings.");
+    }
+  };
+
+  const updateConversationNickname = async (chat: ChatItem, nickname: string) => {
+    if (!chat.conversationId) {
+      showToast("This chat is not connected to a saved conversation.");
+      return;
+    }
+    try {
+      const response = await fetch(`/api/conversations/${encodeURIComponent(chat.conversationId)}/preferences`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname: nickname || null }),
+      });
+      const result = await response.json() as { nickname?: string | null; error?: { message?: string } };
+      if (!response.ok || result.nickname !== (nickname || null)) {
+        throw new Error(result.error?.message || "Could not save this nickname.");
+      }
+      setChats((previous) => previous.map((item) =>
+        item.conversationId === chat.conversationId
+          ? { ...item, nick: result.nickname || undefined }
+          : item
+      ));
+      showToast(nickname ? "Nickname saved" : "Nickname removed");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not save this nickname.");
     }
   };
 
@@ -9856,12 +9884,7 @@ export function App() {
                 inputPlaceholder: currentChat.n,
                 okLabel: "Save",
                 onOk: (v) => {
-                  setChats((prev) =>
-                    prev.map((c) =>
-                      c.id === currentChat.id ? { ...c, nick: v.trim() } : c
-                    )
-                  );
-                  showToast(v.trim() ? "Nickname saved" : "Nickname removed");
+                  void updateConversationNickname(currentChat, v.trim());
                 },
               });
             }}
@@ -11947,12 +11970,7 @@ export function App() {
                   inputPlaceholder: currentChat.n,
                   okLabel: "Save",
                   onOk: (v) => {
-                    setChats((prev) =>
-                      prev.map((c) =>
-                        c.id === currentChat.id ? { ...c, nick: v.trim() } : c
-                      )
-                    );
-                    showToast(v.trim() ? "Nickname saved" : "Nickname removed");
+                    void updateConversationNickname(currentChat, v.trim());
                   },
                 });
               }}

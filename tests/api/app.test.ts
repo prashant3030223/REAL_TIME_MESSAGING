@@ -424,7 +424,13 @@ test("conversation lock and preferences are persisted in the member record", asy
   const userId = "00000000-0000-4000-8000-000000000031";
   const peerId = "00000000-0000-4000-8000-000000000032";
   const conversationId = "00000000-0000-4000-8000-000000000033";
-  const saved = { isLocked: false, isMuted: false, mutedUntil: null as string | null, accentColorId: null as string | null };
+  const saved = {
+    isLocked: false,
+    isMuted: false,
+    mutedUntil: null as string | null,
+    accentColorId: null as string | null,
+    nickname: null as string | null,
+  };
   let pinVerified = false;
   const database = {
     query: async (sql: string, values: unknown[] = []) => {
@@ -447,14 +453,16 @@ test("conversation lock and preferences are persisted in the member record", asy
       if (sql.includes("UPDATE app_conversation_members") && sql.includes("accent_color_id")) {
         if (sql.includes("is_muted =")) saved.isMuted = values[0] as boolean;
         if (sql.includes("muted_until =")) saved.mutedUntil = values[1] as string | null;
-        if (sql.includes("accent_color_id =")) {
-          saved.accentColorId = values[values.length - 3] as string | null;
-        }
+        const accentParameter = sql.match(/accent_color_id = \$(\d+)/)?.[1];
+        if (accentParameter) saved.accentColorId = values[Number(accentParameter) - 1] as string | null;
+        const nicknameParameter = sql.match(/nickname = \$(\d+)/)?.[1];
+        if (nicknameParameter) saved.nickname = values[Number(nicknameParameter) - 1] as string | null;
         return {
           rows: [{
             is_muted: saved.isMuted,
             muted_until: saved.mutedUntil,
             accent_color_id: saved.accentColorId,
+            nickname: saved.nickname,
           }],
         };
       }
@@ -471,6 +479,7 @@ test("conversation lock and preferences are persisted in the member record", asy
             is_muted: saved.isMuted,
             muted_until: saved.mutedUntil,
             accent_color_id: saved.accentColorId,
+            nickname: saved.nickname,
             members: null,
             peer_user_id: peerId,
             peer_username: "peer",
@@ -512,7 +521,7 @@ test("conversation lock and preferences are persisted in the member record", asy
     const preferenceRequest = () => fetch(`${baseUrl}/api/conversations/${conversationId}/preferences`, {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ isMuted: true, mutedUntil: null, accentColorId: "green" }),
+      body: JSON.stringify({ isMuted: true, mutedUntil: null, accentColorId: "green", nickname: "Don" }),
     });
     const lockedPreferencesResponse = await preferenceRequest();
     assert.equal(lockedPreferencesResponse.status, 423);
@@ -527,6 +536,7 @@ test("conversation lock and preferences are persisted in the member record", asy
     assert.equal(conversation["isLocked"], true);
     assert.equal(conversation["isMuted"], true);
     assert.equal(conversation["accentColorId"], "green");
+    assert.equal(conversation["nickname"], "Don");
     assert.equal(conversation["unreadCount"], 0);
     assert.equal("lastMessage" in conversation, false);
   });

@@ -47,6 +47,21 @@ export type DocumentAnnotation = {
   createdAt: string;
 };
 
+export type DocumentAnnotationEvent =
+  | {
+      action: "upsert";
+      conversationId: string;
+      attachmentId: string;
+      annotation: DocumentAnnotation;
+    }
+  | {
+      action: "delete";
+      conversationId: string;
+      attachmentId: string;
+      annotationId: string;
+      actorId: string;
+    };
+
 export type VoiceNoteData = {
   durationSec: number;
   waveform: number[];

@@ -96,6 +96,9 @@ const CreateDocumentAnnotationSchema = z.object({
     context.addIssue({ code: "custom", message: "A highlight must cover an area on the page." });
   }
 });
+const UpdateDocumentAnnotationSchema = z.object({
+  text: z.string().max(1200),
+}).strict().refine((value) => value.text.trim().length > 0);
 export type DocumentAnnotation = z.infer<typeof CreateDocumentAnnotationSchema> & {
   attachmentId: string;
   conversationId: string;
@@ -103,6 +106,20 @@ export type DocumentAnnotation = z.infer<typeof CreateDocumentAnnotationSchema> 
   authorName: string;
   createdAt: string;
 };
+export type DocumentAnnotationEvent =
+  | {
+      action: "upsert";
+      conversationId: string;
+      attachmentId: string;
+      annotation: DocumentAnnotation;
+    }
+  | {
+      action: "delete";
+      conversationId: string;
+      attachmentId: string;
+      annotationId: string;
+      actorId: string;
+    };
 const UpdateDisappearingTimerSchema = z.object({
   hours: z.number().int().min(0).max(720),
 });
@@ -330,11 +347,7 @@ export function createConversationsRouter(
     emoji: string;
     isReacting: boolean;
   }) => Promise<void>,
-  notifyDocumentAnnotation?: (payload: {
-    conversationId: string;
-    attachmentId: string;
-    annotation: DocumentAnnotation;
-  }) => Promise<void>,
+  notifyDocumentAnnotation?: (payload: DocumentAnnotationEvent) => Promise<void>,
 ) {
   const router = Router();
   const attachmentStorage = providedAttachmentStorage ?? createR2AttachmentStorage();
@@ -592,11 +605,7 @@ export function createConversationsRouter(
     }
   }
 
-  async function broadcastDocumentAnnotation(payload: {
-    conversationId: string;
-    attachmentId: string;
-    annotation: DocumentAnnotation;
-  }): Promise<void> {
+  async function broadcastDocumentAnnotation(payload: DocumentAnnotationEvent): Promise<void> {
     if (!notifyDocumentAnnotation) return;
     try {
       await notifyDocumentAnnotation(payload);
@@ -604,9 +613,9 @@ export function createConversationsRouter(
       logger.error({
         conversationId: payload.conversationId,
         attachmentId: payload.attachmentId,
-        annotationId: payload.annotation.id,
+        annotationId: payload.action === "upsert" ? payload.annotation.id : payload.annotationId,
         errorName: error instanceof Error ? error.name : "UnknownError",
-      }, "Document annotation was saved but realtime notification failed");
+      }, "Document annotation changed but realtime notification failed");
     }
   }
 
@@ -754,7 +763,7 @@ export function createConversationsRouter(
         authorName: row.author_name,
         createdAt: new Date(row.created_at).toISOString(),
       };
-      await broadcastDocumentAnnotation({ conversationId, attachmentId, annotation });
+      await broadcastDocumentAnnotation({ action: "upsert", conversationId, attachmentId, annotation });
       response.status(201).json({ annotation });
     } catch (error) {
       if (error instanceof ApiError) {
@@ -767,6 +776,175 @@ export function createConversationsRouter(
         errorName: error instanceof Error ? error.name : "UnknownError",
       }, "Failed to save document annotation");
       next(new ApiError(500, "DOCUMENT_ANNOTATION_SAVE_FAILED", "Could not save document annotation."));
+    }
+  });
+
+  router.patch("/:id/attachments/:attachmentId/annotations/:annotationId", async (request, response, next) => {
+    const conversationId = request.params["id"] ?? "";
+    const attachmentId = request.params["attachmentId"] ?? "";
+    const annotationId = request.params["annotationId"] ?? "";
+    if (
+      !z.string().uuid().safeParse(conversationId).success ||
+      !z.string().uuid().safeParse(attachmentId).success ||
+      !z.string().uuid().safeParse(annotationId).success
+    ) {
+      next(new ApiError(400, "INVALID_ANNOTATION_ID", "Valid conversation, attachment, and annotation IDs are required."));
+      return;
+    }
+    const parsed = UpdateDocumentAnnotationSchema.safeParse(request.body);
+    if (!parsed.success) {
+      next(new ApiError(400, "INVALID_DOCUMENT_ANNOTATION", "A non-empty comment of at most 1200 characters is required."));
+      return;
+    }
+    if (!database) {
+      next(new ApiError(503, "DATABASE_UNAVAILABLE", "Document annotations require persistent storage."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      await requireMembership(conversationId, userId, request);
+      await requireDocumentAttachment(conversationId, attachmentId);
+      const existing = await database.query<{ created_by: string; kind: string }>(
+        `SELECT created_by, kind FROM app_document_annotations
+         WHERE id = $1 AND conversation_id = $2 AND attachment_id = $3`,
+        [annotationId, conversationId, attachmentId],
+      );
+      const current = existing.rows[0];
+      if (!current) {
+        throw new ApiError(404, "DOCUMENT_ANNOTATION_NOT_FOUND", "This annotation no longer exists.");
+      }
+      if (current.created_by !== userId) {
+        throw new ApiError(403, "DOCUMENT_ANNOTATION_FORBIDDEN", "Only the author can edit this annotation.");
+      }
+      if (current.kind !== "comment") {
+        throw new ApiError(400, "DOCUMENT_ANNOTATION_NOT_EDITABLE", "Highlights cannot be edited.");
+      }
+      const result = await database.query<{
+        id: string;
+        page_number: number;
+        kind: "comment" | "highlight";
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        text: string;
+        color: string;
+        author_id: string;
+        author_name: string;
+        created_at: Date | string;
+      }>(
+        `WITH updated AS (
+           UPDATE app_document_annotations SET text = $4
+           WHERE id = $1 AND conversation_id = $2 AND attachment_id = $3 AND created_by = $5
+           RETURNING id, page_number, kind, x, y, width, height, text, color, created_by, created_at
+         )
+         SELECT updated.id, updated.page_number, updated.kind, updated.x, updated.y,
+                updated.width, updated.height, updated.text, updated.color,
+                updated.created_by AS author_id, author.display_name AS author_name,
+                updated.created_at
+         FROM updated JOIN app_users author ON author.id = updated.created_by`,
+        [annotationId, conversationId, attachmentId, parsed.data.text.trim(), userId],
+      );
+      const row = result.rows[0];
+      if (!row) {
+        throw new ApiError(404, "DOCUMENT_ANNOTATION_NOT_FOUND", "This annotation no longer exists.");
+      }
+      const annotation: DocumentAnnotation = {
+        id: row.id,
+        conversationId,
+        attachmentId,
+        pageNumber: row.page_number,
+        kind: row.kind,
+        x: row.x,
+        y: row.y,
+        width: row.width,
+        height: row.height,
+        text: row.text,
+        color: row.color,
+        authorId: row.author_id,
+        authorName: row.author_name,
+        createdAt: new Date(row.created_at).toISOString(),
+      };
+      await broadcastDocumentAnnotation({ action: "upsert", conversationId, attachmentId, annotation });
+      response.status(200).json({ annotation });
+    } catch (error) {
+      if (error instanceof ApiError) {
+        next(error);
+        return;
+      }
+      logger.error({
+        conversationId,
+        attachmentId,
+        annotationId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Failed to edit document annotation");
+      next(new ApiError(500, "DOCUMENT_ANNOTATION_UPDATE_FAILED", "Could not edit document annotation."));
+    }
+  });
+
+  router.delete("/:id/attachments/:attachmentId/annotations/:annotationId", async (request, response, next) => {
+    const conversationId = request.params["id"] ?? "";
+    const attachmentId = request.params["attachmentId"] ?? "";
+    const annotationId = request.params["annotationId"] ?? "";
+    if (
+      !z.string().uuid().safeParse(conversationId).success ||
+      !z.string().uuid().safeParse(attachmentId).success ||
+      !z.string().uuid().safeParse(annotationId).success
+    ) {
+      next(new ApiError(400, "INVALID_ANNOTATION_ID", "Valid conversation, attachment, and annotation IDs are required."));
+      return;
+    }
+    if (!database) {
+      next(new ApiError(503, "DATABASE_UNAVAILABLE", "Document annotations require persistent storage."));
+      return;
+    }
+
+    try {
+      const userId = await getUserId(request);
+      await requireMembership(conversationId, userId, request);
+      await requireDocumentAttachment(conversationId, attachmentId);
+      const existing = await database.query<{ created_by: string }>(
+        `SELECT created_by FROM app_document_annotations
+         WHERE id = $1 AND conversation_id = $2 AND attachment_id = $3`,
+        [annotationId, conversationId, attachmentId],
+      );
+      const current = existing.rows[0];
+      if (!current) {
+        throw new ApiError(404, "DOCUMENT_ANNOTATION_NOT_FOUND", "This annotation no longer exists.");
+      }
+      if (current.created_by !== userId) {
+        throw new ApiError(403, "DOCUMENT_ANNOTATION_FORBIDDEN", "Only the author can delete this annotation.");
+      }
+      const deleted = await database.query(
+        `DELETE FROM app_document_annotations
+         WHERE id = $1 AND conversation_id = $2 AND attachment_id = $3 AND created_by = $4
+         RETURNING id`,
+        [annotationId, conversationId, attachmentId, userId],
+      );
+      if (!deleted.rows[0]) {
+        throw new ApiError(404, "DOCUMENT_ANNOTATION_NOT_FOUND", "This annotation no longer exists.");
+      }
+      await broadcastDocumentAnnotation({
+        action: "delete",
+        conversationId,
+        attachmentId,
+        annotationId,
+        actorId: userId,
+      });
+      response.status(200).json({ deleted: true });
+    } catch (error) {
+      if (error instanceof ApiError) {
+        next(error);
+        return;
+      }
+      logger.error({
+        conversationId,
+        attachmentId,
+        annotationId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Failed to delete document annotation");
+      next(new ApiError(500, "DOCUMENT_ANNOTATION_DELETE_FAILED", "Could not delete document annotation."));
     }
   });
 

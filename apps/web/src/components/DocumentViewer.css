@@ -191,7 +191,7 @@
 
 .document-viewer-annotation-item {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 9px;
   width: 100%;
   padding: 9px;
@@ -199,11 +199,23 @@
   border-radius: 11px;
   background: var(--glass2);
   color: var(--fg);
+}
+
+.document-viewer-annotation-main {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.document-viewer-annotation-item > span:last-child {
+.document-viewer-annotation-main > span:last-child {
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -231,6 +243,47 @@
   color: #fff;
   font-size: 11px;
   font-weight: 700;
+}
+
+.document-viewer-annotation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.document-viewer-annotation-actions > .btn,
+.document-viewer-edit-form .btn {
+  min-height: 28px;
+  padding: 4px 7px;
+  font-size: 11px;
+}
+
+.document-viewer-edit-form {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 6px;
+}
+
+.document-viewer-edit-form textarea {
+  width: 100%;
+  min-height: 64px;
+  padding: 7px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.document-viewer-edit-form > div {
+  display: flex;
+  gap: 5px;
 }
 
 .document-viewer-error {

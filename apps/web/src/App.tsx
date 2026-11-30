@@ -13475,6 +13475,7 @@ export function App() {
             attachmentId={documentPreview.attachmentId}
             url={documentPreview.url}
             fileName={documentPreview.fileName}
+            currentUserId={currentUserId}
             onClose={() => setDocumentPreview(null)}
           />
         </React.Suspense>

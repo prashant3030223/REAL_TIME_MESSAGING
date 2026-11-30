@@ -11,7 +11,7 @@ import type { Pool } from "pg";
 import pino from "pino";
 import { createApp } from "../../apps/api/src/app.js";
 import { SESSION_COOKIE_NAME } from "../../apps/api/src/auth.js";
-import type { DocumentAnnotation } from "../../apps/api/src/conversations.js";
+import type { DocumentAnnotation, DocumentAnnotationEvent } from "../../apps/api/src/conversations.js";
 import type { LinkPreviewFetcher } from "../../apps/api/src/linkPreviews.js";
 import type { R2AttachmentStorage } from "../../apps/api/src/objectStorage.js";
 
@@ -37,11 +37,7 @@ async function withServer(
       emoji: string;
       isReacting: boolean;
     }) => Promise<void>;
-    notifyDocumentAnnotation?: (payload: {
-      conversationId: string;
-      attachmentId: string;
-      annotation: DocumentAnnotation;
-    }) => Promise<void>;
+    notifyDocumentAnnotation?: (payload: DocumentAnnotationEvent) => Promise<void>;
     pushDelivery?: { isConfigured: boolean; publicKey: string | null };
     attachmentStorage?: R2AttachmentStorage;
     linkPreviewFetcher?: LinkPreviewFetcher;
@@ -2228,11 +2224,7 @@ test("document annotations are conversation-scoped, persisted, and broadcast to 
   const messageId = "00000000-0000-4000-8000-000000000015";
   let documentMessageId: string | null = messageId;
   const savedAnnotations: Array<Record<string, unknown>> = [];
-  const broadcasts: Array<{
-    conversationId: string;
-    attachmentId: string;
-    annotation: DocumentAnnotation;
-  }> = [];
+  const broadcasts: DocumentAnnotationEvent[] = [];
   const database = {
     query: async (sql: string, values: unknown[] = []) => {
       if (sql.includes("SELECT user_id FROM app_sessions")) {
@@ -2256,12 +2248,35 @@ test("document annotations are conversation-scoped, persisted, and broadcast to 
           height,
           text,
           color,
+          created_by: authorId,
           author_id: authorId,
           author_name: "Annotator",
           created_at: new Date("2026-11-30T00:00:00.000Z"),
         };
         savedAnnotations.push(row);
         return { rows: [row] };
+      }
+      if (sql.includes("SELECT created_by, kind FROM app_document_annotations")) {
+        const row = savedAnnotations.find((annotation) => annotation.id === values[0]);
+        return { rows: row ? [{ created_by: row.created_by, kind: row.kind }] : [] };
+      }
+      if (sql.includes("SELECT created_by FROM app_document_annotations")) {
+        const row = savedAnnotations.find((annotation) => annotation.id === values[0]);
+        return { rows: row ? [{ created_by: row.created_by }] : [] };
+      }
+      if (sql.includes("WITH updated AS") && sql.includes("app_document_annotations")) {
+        const row = savedAnnotations.find((annotation) => annotation.id === values[0]);
+        if (!row || row.created_by !== values[4]) return { rows: [] };
+        row.text = values[3];
+        return { rows: [{ ...row, author_id: row.created_by }] };
+      }
+      if (sql.includes("DELETE FROM app_document_annotations")) {
+        const rowIndex = savedAnnotations.findIndex((annotation) =>
+          annotation.id === values[0] && annotation.created_by === values[3]
+        );
+        if (rowIndex < 0) return { rows: [] };
+        const [deleted] = savedAnnotations.splice(rowIndex, 1);
+        return { rows: deleted ? [{ id: deleted.id }] : [] };
       }
       if (sql.includes("FROM app_document_annotations annotation")) {
         return { rows: savedAnnotations };
@@ -2297,7 +2312,10 @@ test("document annotations are conversation-scoped, persisted, and broadcast to 
       assert.equal(created.annotation.id, annotationId);
       assert.equal(created.annotation.authorName, "Annotator");
       assert.equal(broadcasts.length, 1);
-      assert.equal(broadcasts[0]?.annotation.text, "Review this paragraph");
+      assert.equal(broadcasts[0]?.action, "upsert");
+      if (broadcasts[0]?.action === "upsert") {
+        assert.equal(broadcasts[0].annotation.text, "Review this paragraph");
+      }
 
       const listResponse = await fetch(
         `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,
@@ -2306,6 +2324,48 @@ test("document annotations are conversation-scoped, persisted, and broadcast to 
       assert.equal(listResponse.status, 200);
       const listed = await listResponse.json() as { annotations: DocumentAnnotation[] };
       assert.deepEqual(listed.annotations.map((annotation) => annotation.id), [annotationId]);
+
+      const annotationEndpoint =
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations/${annotationId}`;
+      const updateResponse = await fetch(annotationEndpoint, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ text: "Updated comment" }),
+      });
+      assert.equal(updateResponse.status, 200);
+      const updated = await updateResponse.json() as { annotation: DocumentAnnotation };
+      assert.equal(updated.annotation.text, "Updated comment");
+      assert.equal(broadcasts[1]?.action, "upsert");
+
+      const otherAnnotationId = "00000000-0000-4000-8000-000000000016";
+      savedAnnotations.push({ ...savedAnnotations[0], id: otherAnnotationId, created_by: "another-author" });
+      const forbiddenUpdate = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations/${otherAnnotationId}`,
+        { method: "PATCH", headers, body: JSON.stringify({ text: "Not mine" }) },
+      );
+      assert.equal(forbiddenUpdate.status, 403);
+      const forbiddenDelete = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations/${otherAnnotationId}`,
+        { method: "DELETE", headers },
+      );
+      assert.equal(forbiddenDelete.status, 403);
+
+      const deleteResponse = await fetch(annotationEndpoint, { method: "DELETE", headers });
+      assert.equal(deleteResponse.status, 200);
+      assert.deepEqual(await deleteResponse.json(), { deleted: true });
+      assert.deepEqual(broadcasts[2], {
+        action: "delete",
+        conversationId,
+        attachmentId,
+        annotationId,
+        actorId: userId,
+      });
+      const emptyListResponse = await fetch(
+        `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,
+        { headers },
+      );
+      const remaining = await emptyListResponse.json() as { annotations: DocumentAnnotation[] };
+      assert.deepEqual(remaining.annotations.map((annotation) => annotation.id), [otherAnnotationId]);
 
       const invalidResponse = await fetch(
         `${baseUrl}/api/conversations/${conversationId}/attachments/${attachmentId}/annotations`,

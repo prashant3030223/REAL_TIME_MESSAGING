@@ -3,7 +3,7 @@ import { PDFDocument } from "pdf-lib";
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { realtime } from "../services/realtime.js";
-import type { DocumentAnnotation } from "../services/types.js";
+import type { DocumentAnnotation, DocumentAnnotationEvent } from "../services/types.js";
 import "./DocumentViewer.css";
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -13,6 +13,7 @@ type DocumentViewerProps = {
   attachmentId: string;
   url: string;
   fileName: string;
+  currentUserId: string | null;
   onClose: () => void;
 };
 
@@ -30,11 +31,12 @@ function addUniqueAnnotation(
   current: DocumentAnnotation[],
   annotation: DocumentAnnotation,
 ): DocumentAnnotation[] {
-  return current.some((item) => item.id === annotation.id)
-    ? current
-    : [...current, annotation].sort((a, b) =>
-        a.pageNumber - b.pageNumber || Date.parse(a.createdAt) - Date.parse(b.createdAt)
-      );
+  const updated = current.some((item) => item.id === annotation.id)
+    ? current.map((item) => item.id === annotation.id ? annotation : item)
+    : [...current, annotation];
+  return updated.sort((a, b) =>
+    a.pageNumber - b.pageNumber || Date.parse(a.createdAt) - Date.parse(b.createdAt)
+  );
 }
 
 function wrapCanvasText(context: CanvasRenderingContext2D, text: string, width: number): string[] {
@@ -113,6 +115,7 @@ export default function DocumentViewer({
   attachmentId,
   url,
   fileName,
+  currentUserId,
   onClose,
 }: DocumentViewerProps) {
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -126,6 +129,8 @@ export default function DocumentViewer({
   const [annotations, setAnnotations] = useState<DocumentAnnotation[]>([]);
   const [tool, setTool] = useState<"comment" | "highlight">("comment");
   const [commentText, setCommentText] = useState("");
+  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
   const [selection, setSelection] = useState<{ start: NormalizedPoint; end: NormalizedPoint } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingAnnotations, setLoadingAnnotations] = useState(true);
@@ -138,6 +143,9 @@ export default function DocumentViewer({
 
   const receiveAnnotation = useCallback((annotation: DocumentAnnotation) => {
     setAnnotations((current) => addUniqueAnnotation(current, annotation));
+  }, []);
+  const removeAnnotation = useCallback((annotationId: string) => {
+    setAnnotations((current) => current.filter((annotation) => annotation.id !== annotationId));
   }, []);
 
   useEffect(() => {
@@ -216,19 +224,14 @@ export default function DocumentViewer({
     };
   }, [conversationId, attachmentId]);
 
-  useEffect(() => realtime.subscribe("doc:annotation", (payload: {
-    conversationId?: string;
-    attachmentId?: string;
-    annotation?: DocumentAnnotation;
-  }) => {
-    if (
-      payload?.conversationId === conversationId &&
-      payload.attachmentId === attachmentId &&
-      payload.annotation
-    ) {
+  useEffect(() => realtime.subscribe("doc:annotation", (payload: DocumentAnnotationEvent) => {
+    if (!payload || payload.conversationId !== conversationId || payload.attachmentId !== attachmentId) return;
+    if (payload.action === "delete") {
+      removeAnnotation(payload.annotationId);
+    } else if (payload.annotation) {
       receiveAnnotation(payload.annotation);
     }
-  }), [attachmentId, conversationId, receiveAnnotation]);
+  }), [attachmentId, conversationId, receiveAnnotation, removeAnnotation]);
 
   useEffect(() => {
     const element = pageContainerRef.current;
@@ -301,6 +304,56 @@ export default function DocumentViewer({
     } catch (saveError) {
       setAnnotationError(saveError instanceof Error ? saveError.message : "Could not save this annotation.");
       return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateAnnotation = async (annotationId: string) => {
+    if (!editText.trim() || saving) return;
+    setSaving(true);
+    setAnnotationError(null);
+    try {
+      const response = await fetch(`${annotationRoute(conversationId, attachmentId)}/${encodeURIComponent(annotationId)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: editText.trim() }),
+      });
+      const result = await response.json() as { annotation?: DocumentAnnotation; error?: { message?: string } };
+      if (!response.ok || !result.annotation) {
+        throw new Error(result.error?.message || "Could not update this comment.");
+      }
+      receiveAnnotation(result.annotation);
+      setEditingAnnotationId(null);
+      setEditText("");
+    } catch (updateError) {
+      setAnnotationError(updateError instanceof Error ? updateError.message : "Could not update this comment.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteAnnotation = async (annotationId: string) => {
+    if (saving || !window.confirm("Delete this annotation for everyone?")) return;
+    setSaving(true);
+    setAnnotationError(null);
+    try {
+      const response = await fetch(`${annotationRoute(conversationId, attachmentId)}/${encodeURIComponent(annotationId)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      const result = await response.json() as { deleted?: boolean; error?: { message?: string } };
+      if (!response.ok || !result.deleted) {
+        throw new Error(result.error?.message || "Could not delete this annotation.");
+      }
+      removeAnnotation(annotationId);
+      if (editingAnnotationId === annotationId) {
+        setEditingAnnotationId(null);
+        setEditText("");
+      }
+    } catch (deleteError) {
+      setAnnotationError(deleteError instanceof Error ? deleteError.message : "Could not delete this annotation.");
     } finally {
       setSaving(false);
     }
@@ -534,20 +587,77 @@ export default function DocumentViewer({
             <div className="document-viewer-annotation-list">
               {annotations.length === 0 && !loadingAnnotations && <p className="document-viewer-state">No annotations yet.</p>}
               {annotations.map((annotation, index) => (
-                <button
-                  type="button"
-                  className="document-viewer-annotation-item"
-                  key={annotation.id}
-                  onClick={() => setPageNumber(annotation.pageNumber)}
-                >
-                  <span className="document-viewer-annotation-badge" style={{ backgroundColor: annotation.color }}>
-                    {annotation.kind === "comment" ? index + 1 : "H"}
-                  </span>
-                  <span>
-                    <b>{annotation.kind === "comment" ? annotation.text : "Highlighted passage"}</b>
-                    <small>Page {annotation.pageNumber} · {annotation.authorName}</small>
-                  </span>
-                </button>
+                <div className="document-viewer-annotation-item" key={annotation.id}>
+                  <button
+                    type="button"
+                    className="document-viewer-annotation-main"
+                    onClick={() => setPageNumber(annotation.pageNumber)}
+                  >
+                    <span className="document-viewer-annotation-badge" style={{ backgroundColor: annotation.color }}>
+                      {annotation.kind === "comment" ? index + 1 : "H"}
+                    </span>
+                    <span>
+                      <b>{annotation.kind === "comment" ? annotation.text : "Highlighted passage"}</b>
+                      <small>Page {annotation.pageNumber} · {annotation.authorName}</small>
+                    </span>
+                  </button>
+                  {currentUserId === annotation.authorId && (
+                    <div className="document-viewer-annotation-actions">
+                      {annotation.kind === "comment" && (
+                        editingAnnotationId === annotation.id ? (
+                          <form
+                            className="document-viewer-edit-form"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void updateAnnotation(annotation.id);
+                            }}
+                          >
+                            <textarea
+                              value={editText}
+                              maxLength={1200}
+                              aria-label="Edit comment"
+                              onChange={(event) => setEditText(event.target.value)}
+                            />
+                            <div>
+                              <button type="submit" className="btn pri" disabled={saving || !editText.trim()}>Save</button>
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                disabled={saving}
+                                onClick={() => {
+                                  setEditingAnnotationId(null);
+                                  setEditText("");
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            disabled={saving}
+                            onClick={() => {
+                              setEditingAnnotationId(annotation.id);
+                              setEditText(annotation.text);
+                            }}
+                          >
+                            Edit
+                          </button>
+                        )
+                      )}
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        disabled={saving}
+                        onClick={() => void deleteAnnotation(annotation.id)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           </aside>

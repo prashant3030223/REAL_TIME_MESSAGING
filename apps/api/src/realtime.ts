@@ -5,7 +5,7 @@ import type { Pool } from "pg";
 import { z } from "zod";
 import type { AppLogger } from "./logger.js";
 import type { ScheduledMessagePayload } from "./scheduledMessages.js";
-import type { DocumentAnnotation } from "./conversations.js";
+import type { DocumentAnnotationEvent } from "./conversations.js";
 import { PredictiveCallRecoveryEstimator } from "../../../src/call-recovery/risk-estimator.mjs";
 import {
   hasActiveAppPinGrant,
@@ -812,11 +812,8 @@ export function createRealtimeGateway(
     }
   }
 
-  async function broadcastDocumentAnnotation(payload: {
-    conversationId: string;
-    attachmentId: string;
-    annotation: DocumentAnnotation;
-  }) {
+  async function broadcastDocumentAnnotation(payload: DocumentAnnotationEvent) {
+    const actorId = payload.action === "upsert" ? payload.annotation.authorId : payload.actorId;
     try {
       await broadcastToConversation(
         {
@@ -825,18 +822,18 @@ export function createRealtimeGateway(
           payload,
         },
         payload.conversationId,
-        payload.annotation.authorId,
+        actorId,
         "",
         true,
-        payload.annotation.authorId,
+        actorId,
       );
     } catch (error) {
       logger.error({
         conversationId: payload.conversationId,
         attachmentId: payload.attachmentId,
-        annotationId: payload.annotation.id,
+        annotationId: payload.action === "upsert" ? payload.annotation.id : payload.annotationId,
         errorName: error instanceof Error ? error.name : "UnknownError",
-      }, "Document annotation realtime broadcast failed");
+      }, "Document annotation change realtime broadcast failed");
     }
   }
 

@@ -7,7 +7,7 @@ import cookieParser from "cookie-parser";
 import { createAuthRouter } from "./auth.js";
 import { createTelemetryRouter } from "./telemetry.js";
 import { createConversationsRouter } from "./conversations.js";
-import type { DocumentAnnotation } from "./conversations.js";
+import type { DocumentAnnotationEvent } from "./conversations.js";
 import { createCallsRouter } from "./calls.js";
 import { createConnectionsRouter } from "./connections.js";
 import { createWorkspacesRouter } from "./workspaces.js";
@@ -42,11 +42,7 @@ export type AppDependencies = {
     emoji: string;
     isReacting: boolean;
   }) => Promise<void>;
-  notifyDocumentAnnotation?: (payload: {
-    conversationId: string;
-    attachmentId: string;
-    annotation: DocumentAnnotation;
-  }) => Promise<void>;
+  notifyDocumentAnnotation?: (payload: DocumentAnnotationEvent) => Promise<void>;
   pushDelivery?: { isConfigured: boolean; publicKey: string | null };
   secureCookies?: boolean;
   staticDir?: string;

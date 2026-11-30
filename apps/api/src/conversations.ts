@@ -973,10 +973,17 @@ export function createConversationsRouter(
           const participants = type === "direct"
             ? [peerUserId!]
             : memberIds.filter((id) => id !== userId);
+          let peerAvatar = "";
           for (const memberId of new Set(participants)) {
-            const user = await client.query("SELECT 1 FROM app_users WHERE id = $1", [memberId]);
+            const user = await client.query<{ avatar: string | null }>(
+              "SELECT avatar FROM app_users WHERE id = $1",
+              [memberId],
+            );
             if (user.rowCount === 0) {
               throw new ApiError(400, "INVALID_MEMBER", "One or more conversation members do not exist.");
+            }
+            if (type === "direct" && memberId === peerUserId) {
+              peerAvatar = user.rows[0]?.avatar ?? "";
             }
             await client.query(
               "INSERT INTO app_conversation_members (conversation_id, user_id, role) VALUES ($1, $2, 'member')",
@@ -1006,7 +1013,7 @@ export function createConversationsRouter(
               type,
               name,
               description,
-              avatar,
+              avatar: type === "direct" ? peerAvatar : avatar,
               peerUserId: type === "direct" ? peerUserId : undefined,
               unreadCount: 0,
               createdAt: new Date().toISOString(),

@@ -2403,11 +2403,6 @@ export function App() {
               .map((chat) => [chat.peerUserId!, chat])
           );
           const synced: ChatItem[] = conversations
-            .filter((conversation: any) => {
-              const name = conversation.name || conversation.peerName || "Conversation";
-              return !isLegacyMockName(name) &&
-                !isLegacyMockName(conversation.peerUsername);
-            })
             .map((conversation: any, index: number) => {
             const local = conversation.peerUserId ? localByPeer.get(conversation.peerUserId) : undefined;
             const name = conversation.name || conversation.peerName || "Conversation";
@@ -6492,6 +6487,7 @@ export function App() {
                 ...chat,
                 peerUserId: peer.id ?? chat.peerUserId,
                 peerUsername: peer.username,
+                avatar: getSafeAvatar(peer.avatar, peer.displayName),
               }
             : chat
         ));
@@ -6563,6 +6559,7 @@ export function App() {
       conversationId,
       peerUserId: peer.id,
       peerUsername: peer.username,
+      avatar: getSafeAvatar(peer.avatar, peer.displayName),
       n: cleanName,
       c: GRADIENTS[chats.length % 4] ?? GRADIENTS[0]!,
       i: cleanName[0]!.toUpperCase(),

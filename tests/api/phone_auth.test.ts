@@ -65,6 +65,8 @@ test("app PIN is hashed server-side and verified without returning the PIN", asy
       body: JSON.stringify({ pin: "1111" }),
     });
     assert.equal(incorrect.status, 401);
+    const incorrectBody = await incorrect.json() as { error?: { message?: string } };
+    assert.equal(incorrectBody.error?.message, "The PIN is incorrect.");
 
     const verified = await fetch(`${baseUrl}/api/auth/app-pin/verify`, {
       method: "POST",

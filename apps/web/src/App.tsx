@@ -1572,7 +1572,8 @@ export function App() {
   // Dedicated Chat Lock PIN Modal State
   const [chatLockModal, setChatLockModal] = useState<{ chatId: number; chatName: string } | null>(null);
   const [chatLockPin, setChatLockPin] = useState("");
-  const [chatLockError, setChatLockError] = useState(false);
+  const [chatLockError, setChatLockError] = useState<string | null>(null);
+  const [chatLockVerifying, setChatLockVerifying] = useState(false);
 
   // Global Dialog State
   const [dialogState, setDialogState] = useState<{
@@ -5029,7 +5030,10 @@ export function App() {
   );
 
   // --- Handlers ---
-  const verifyAppPin = async (pin: string): Promise<boolean> => {
+  const verifyAppPin = async (
+    pin: string,
+    onError?: (message: string) => void,
+  ): Promise<boolean> => {
     try {
       const response = await fetch("/api/auth/app-pin/verify", {
         method: "POST",
@@ -5041,14 +5045,20 @@ export function App() {
         return true;
       }
       const result = await response.json() as { error?: { message?: string } };
+      const message = result.error?.message || (
+        response.status === 401 ? "Incorrect PIN. Try again." : "Could not verify the app PIN."
+      );
+      onError?.(message);
       if (response.status === 429) {
-        showToast(result.error?.message || "Too many incorrect PIN attempts. Try again in 30 seconds.");
-      } else if (response.status !== 401) {
-        showToast(result.error?.message || "Could not verify the app PIN.");
+        showToast(message);
+      } else if (response.status !== 401 || !onError) {
+        showToast(message);
       }
       return false;
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "Could not verify the app PIN.");
+      const message = error instanceof Error ? error.message : "Could not verify the app PIN.";
+      onError?.(message);
+      showToast(message);
       return false;
     }
   };
@@ -5164,7 +5174,10 @@ export function App() {
             unlockedType: item.type === "locked" ? item.unlockedType ?? "dm" : item.type,
           }
         : item));
-      if (result.isLocked) setUnlockedChatId(null);
+      if (result.isLocked) {
+        setUnlockedChatId(null);
+        setInfoOpen(false);
+      }
       showToast(result.isLocked ? "Chat locked with PIN" : "Chat unlocked");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not update this chat's lock.");
@@ -5246,9 +5259,11 @@ export function App() {
 
   const handleSelectChat = (chat: ChatItem) => {
     if (chat.type === "locked") {
+      setInfoOpen(false);
       setChatLockModal({ chatId: chat.id, chatName: chat.nick || chat.n });
       setChatLockPin("");
-      setChatLockError(false);
+      setChatLockError(null);
+      setChatLockVerifying(false);
       return;
     }
 
@@ -5259,33 +5274,34 @@ export function App() {
   };
 
   const handleChatLockPinDigit = (digit: string) => {
-    if (!chatLockModal || chatLockPin.length >= 4) return;
+    if (!chatLockModal || chatLockVerifying || chatLockPin.length >= 4) return;
     triggerHaptic(10);
+    setChatLockError(null);
     const nextPin = chatLockPin + digit;
     setChatLockPin(nextPin);
 
     if (nextPin.length === 4) {
       const target = chatLockModal;
-      void verifyAppPin(nextPin).then((verified) => {
+      setChatLockVerifying(true);
+      void verifyAppPin(nextPin, setChatLockError).then((verified) => {
         if (verified) {
-        soundFx.playCallConnect();
-        triggerHaptic(25);
-        setUnlockedChatId(target.chatId);
-        setCurrentChatId(target.chatId);
-        setChats((prev) => prev.map((c) => (c.id === target.chatId ? { ...c, u: 0 } : c)));
-        setMobileChatOpen(true);
-        setChatLockModal(null);
-        showToast("Chat unlocked");
+          soundFx.playCallConnect();
+          triggerHaptic(25);
+          setUnlockedChatId(target.chatId);
+          setCurrentChatId(target.chatId);
+          setChats((prev) => prev.map((c) => (c.id === target.chatId ? { ...c, u: 0 } : c)));
+          setMobileChatOpen(true);
+          setChatLockModal(null);
+          setChatLockPin("");
+          setChatLockError(null);
+          showToast("Chat unlocked");
           return;
         }
         soundFx.playCallEnd();
         triggerHaptic([40, 60, 40]);
-        setChatLockError(true);
-        setTimeout(() => {
-          setChatLockPin("");
-          setChatLockError(false);
-        }, 550);
-      });
+        setChatLockError((message) => message || "Incorrect PIN. Try again.");
+        setChatLockPin("");
+      }).finally(() => setChatLockVerifying(false));
     }
   };
 
@@ -8034,7 +8050,7 @@ export function App() {
 
   return (
     <div
-      className={`app ${infoOpen ? "info-on" : ""} ${activeTab !== "chats" ? "pg" : ""}`}
+      className={`app ${infoOpen && !isCurrentChatRestricted ? "info-on" : ""} ${activeTab !== "chats" ? "pg" : ""}`}
       id="app"
       style={{
         "--chat-list-width": `${chatListPaneWidth}px`,
@@ -8461,7 +8477,8 @@ export function App() {
               onClick={() => {
                 setChatLockModal({ chatId: currentChat.id, chatName: currentChat.nick || currentChat.n });
                 setChatLockPin("");
-                setChatLockError(false);
+                setChatLockError(null);
+                setChatLockVerifying(false);
               }}
             >
               Unlock chat
@@ -13469,7 +13486,7 @@ export function App() {
       {/* ===== Dedicated Individual Chat Lock PIN Modal ===== */}
       {chatLockModal && (
         <div className="lock-screen" style={{ zIndex: 120 }}>
-          <div className="lock-card glass">
+          <div className="lock-card glass" aria-busy={chatLockVerifying}>
             <div
               className="av pulse-ring"
               style={{
@@ -13502,11 +13519,18 @@ export function App() {
               ))}
             </div>
 
+            {chatLockVerifying ? (
+              <p className="pin-feedback" role="status">Checking PIN…</p>
+            ) : chatLockError ? (
+              <p className="pin-feedback error" role="alert">{chatLockError}</p>
+            ) : null}
+
             <div className="dpg" style={{ maxWidth: 260, margin: "0 auto" }}>
               {"123456789".split("").map((digit) => (
                 <button
                   key={digit}
                   type="button"
+                  disabled={chatLockVerifying}
                   onClick={() => handleChatLockPinDigit(digit)}
                 >
                   {digit}
@@ -13514,22 +13538,30 @@ export function App() {
               ))}
               <button
                 type="button"
-                onClick={() => setChatLockModal(null)}
+                disabled={chatLockVerifying}
+                onClick={() => {
+                  setChatLockModal(null);
+                  setChatLockPin("");
+                  setChatLockError(null);
+                }}
                 style={{ fontSize: 13 }}
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={chatLockVerifying}
                 onClick={() => handleChatLockPinDigit("0")}
               >
                 0
               </button>
               <button
                 type="button"
+                disabled={chatLockVerifying}
                 onClick={() => {
                   triggerHaptic(10);
                   setChatLockPin((prev) => prev.slice(0, -1));
+                  setChatLockError(null);
                 }}
               >
                 ⌫

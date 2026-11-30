@@ -1161,6 +1161,10 @@ textarea:focus-visible {
   display: none;
 }
 
+.info[hidden] {
+  display: none !important;
+}
+
 .info-on .info {
   display: block;
 }
@@ -2684,7 +2688,10 @@ html.rm * {
     right: 10px;
     top: calc(10px + env(safe-area-inset-top, 0px));
     bottom: 10px;
-    width: var(--chat-info-width);
+    width: min(var(--chat-info-width), calc(100vw - 20px));
+    min-width: min(240px, calc(100vw - 20px));
+    max-width: calc(100vw - 20px);
+    box-sizing: border-box;
     display: block;
     z-index: 10;
   }
@@ -8931,6 +8938,22 @@ body[data-wp="mesh"]::before {
   background: var(--acc);
   border-color: var(--acc);
   transform: scale(1.18);
+}
+
+.pin-feedback {
+  min-height: 18px;
+  margin: -8px 0 10px;
+  color: var(--mut);
+  font-size: 12px;
+}
+
+.pin-feedback.error {
+  color: #ef5a5a;
+}
+
+.dpg button:disabled {
+  cursor: wait;
+  opacity: 0.62;
 }
 
 .stk-del {

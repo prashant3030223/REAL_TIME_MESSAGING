@@ -87,6 +87,7 @@ export function createRealtimeGateway(
   const callVideoModes = new Map<string, boolean>();
   const workspaceMemberCache = new Map<string, { userIds: Set<string>; fetchedAt: number }>();
   const workspaceMemberQueries = new Map<string, Promise<Set<string>>>();
+  const workspaceStateWriteQueues = new Map<string, Promise<boolean>>();
   const workspaceMemberCacheTtlMs = 10_000;
   const pendingCallInvites = new Map<string, {
     recipientUserId: string;
@@ -339,6 +340,25 @@ export function createRealtimeGateway(
     }
   }
 
+  async function persistWorkspaceEventInOrder(
+    type: string,
+    workspaceId: string,
+    payload: Record<string, any>,
+  ): Promise<boolean> {
+    const previous = workspaceStateWriteQueues.get(workspaceId) ?? Promise.resolve(true);
+    const current = previous
+      .catch(() => false)
+      .then(() => persistWorkspaceEvent(type, workspaceId, payload));
+    workspaceStateWriteQueues.set(workspaceId, current);
+    try {
+      return await current;
+    } finally {
+      if (workspaceStateWriteQueues.get(workspaceId) === current) {
+        workspaceStateWriteQueues.delete(workspaceId);
+      }
+    }
+  }
+
   async function relayWorkspaceEvent(
     message: RealtimeMessage,
     client: RealtimeClient,
@@ -362,7 +382,18 @@ export function createRealtimeGateway(
     if (!memberIds.has(client.userId)) {
       return;
     }
-    if (!await persistWorkspaceEvent(message.type, workspaceId, message.payload ?? {})) {
+    const payload = message.payload ?? {};
+    const stateEvent = [
+      "collab:notes",
+      "collab:task",
+      "collab:sticky",
+      "whiteboard:clear",
+      "whiteboard:snapshot",
+    ].includes(message.type);
+    const persisted = stateEvent
+      ? await persistWorkspaceEventInOrder(message.type, workspaceId, payload)
+      : await persistWorkspaceEvent(message.type, workspaceId, payload);
+    if (!persisted) {
       return;
     }
     broadcastToWorkspace(message, memberIds, clientId);

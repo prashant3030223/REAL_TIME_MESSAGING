@@ -694,6 +694,7 @@ test("authenticated workspace events persist and reach only workspace members", 
   const memberToken = tokenFor(memberId);
   const outsiderToken = tokenFor(outsiderId);
   const persistedNotes: string[] = [];
+  let latestPersistedNotes = "";
   const database = {
     query: async (sql: string, values: unknown[] = []) => {
       if (sql.includes("FROM app_sessions")) {
@@ -715,7 +716,12 @@ test("authenticated workspace events persist and reach only workspace members", 
         return { rows: [{ user_id: ownerId }, { user_id: memberId }] };
       }
       if (sql.includes("UPDATE app_workspaces SET notes = $2")) {
-        persistedNotes.push(String(values[1]));
+        const content = String(values[1]);
+        if (content === "Older edit") {
+          await new Promise((resolve) => setTimeout(resolve, 35));
+        }
+        persistedNotes.push(content);
+        latestPersistedNotes = content;
         return { rows: [], rowCount: 1 };
       }
       throw new Error(`Unexpected workspace realtime query: ${sql}`);
@@ -741,6 +747,24 @@ test("authenticated workspace events persist and reach only workspace members", 
       message.type === "collab:notes" && message.payload.workspaceId === workspaceId
     ), false);
     assert.deepEqual(persistedNotes, ["Shared notes"]);
+
+    const olderEditDelivery = member.waitFor((message) =>
+      message.type === "collab:notes" && message.payload.content === "Older edit"
+    );
+    const latestEditDelivery = member.waitFor((message) =>
+      message.type === "collab:notes" && message.payload.content === "Latest edit"
+    );
+    owner.ws.send(JSON.stringify({
+      type: "collab:notes",
+      payload: { workspaceId, content: "Older edit" },
+    }));
+    owner.ws.send(JSON.stringify({
+      type: "collab:notes",
+      payload: { workspaceId, content: "Latest edit" },
+    }));
+    await Promise.all([olderEditDelivery, latestEditDelivery]);
+    assert.deepEqual(persistedNotes, ["Shared notes", "Older edit", "Latest edit"]);
+    assert.equal(latestPersistedNotes, "Latest edit");
 
     owner.ws.close();
     member.ws.close();

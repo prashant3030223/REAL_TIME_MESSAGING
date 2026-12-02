@@ -9,7 +9,7 @@ import { areUsersConnected } from "./connections.js";
 
 const WorkspaceIdSchema = z.string().uuid();
 const WorkspaceStateSchema = z.object({
-  notes: z.string().max(100_000),
+  notes: z.string().max(1_000_000),
   tasks: z.array(z.tuple([z.string().trim().min(1).max(500), z.boolean()])).max(500),
   stickyCards: z.array(z.object({
     id: z.number(),

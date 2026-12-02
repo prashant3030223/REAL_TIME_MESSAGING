@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import * as Y from "yjs";
 import type { Server as HttpServer } from "node:http";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -256,6 +257,66 @@ export function createRealtimeGateway(
     if (!database) return true;
     switch (type) {
       case "collab:notes": {
+        if (
+          payload.version === 2 &&
+          typeof payload.update === "string" &&
+          payload.update.length > 0 &&
+          payload.update.length <= 500_000 &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(payload.update) &&
+          payload.content &&
+          typeof payload.content === "object" &&
+          payload.content.type === "doc" &&
+          JSON.stringify(payload.content).length <= 400_000
+        ) {
+          const incomingUpdate = Buffer.from(payload.update, "base64");
+          try {
+            Y.decodeUpdate(incomingUpdate);
+          } catch {
+            return false;
+          }
+          const current = await database.query<{ notes: string }>(
+            "SELECT notes FROM app_workspaces WHERE id = $1",
+            [workspaceId],
+          );
+          if (!current.rows[0]) return false;
+          let previousUpdate: Uint8Array | null = null;
+          try {
+            const previous = JSON.parse(current.rows[0].notes) as {
+              version?: number;
+              update?: string;
+            };
+            if (
+              previous.version === 2 &&
+              typeof previous.update === "string" &&
+              previous.update.length <= 500_000 &&
+              /^[A-Za-z0-9+/]+={0,2}$/.test(previous.update)
+            ) {
+              const candidate = Buffer.from(previous.update, "base64");
+              Y.decodeUpdate(candidate);
+              previousUpdate = candidate;
+            }
+          } catch {
+            previousUpdate = null;
+          }
+          const mergedUpdate = Y.mergeUpdates([
+            ...(previousUpdate ? [previousUpdate] : []),
+            incomingUpdate,
+          ]);
+          const notes = JSON.stringify({
+            version: 2,
+            update: Buffer.from(mergedUpdate).toString("base64"),
+            content: payload.content,
+          });
+          if (notes.length > 1_000_000) {
+            logger.warn({ workspaceId, notesLength: notes.length }, "Rejected oversized collaborative Notes state");
+            return false;
+          }
+          const result = await database.query(
+            "UPDATE app_workspaces SET notes = $2, updated_at = now() WHERE id = $1",
+            [workspaceId, notes],
+          );
+          return Boolean(result.rowCount);
+        }
         if (typeof payload.content !== "string" || payload.content.length > 100_000) return false;
         const result = await database.query(
           "UPDATE app_workspaces SET notes = $2, updated_at = now() WHERE id = $1",

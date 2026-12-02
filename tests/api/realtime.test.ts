@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import pino from "pino";
 import { WebSocket } from "ws";
+import * as Y from "yjs";
 import type { Pool } from "pg";
 import { createApp } from "../../apps/api/src/app.js";
 import { createRealtimeGateway, type RealtimeMessage } from "../../apps/api/src/realtime.js";
@@ -870,6 +871,9 @@ test("authenticated workspace events persist and reach only workspace members", 
       if (sql.includes("SELECT user_id FROM app_workspace_members")) {
         return { rows: [{ user_id: ownerId }, { user_id: memberId }] };
       }
+      if (sql.includes("SELECT notes FROM app_workspaces WHERE id = $1")) {
+        return { rows: [{ notes: latestPersistedNotes }] };
+      }
       if (sql.includes("UPDATE app_workspaces SET notes = $2")) {
         const content = String(values[1]);
         if (content === "Older edit") {
@@ -920,6 +924,33 @@ test("authenticated workspace events persist and reach only workspace members", 
     await Promise.all([olderEditDelivery, latestEditDelivery]);
     assert.deepEqual(persistedNotes, ["Shared notes", "Older edit", "Latest edit"]);
     assert.equal(latestPersistedNotes, "Latest edit");
+
+    const ydoc = new Y.Doc();
+    ydoc.getMap("test").set("value", "merged update");
+    const update = Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
+    const richDelivery = member.waitFor((message) =>
+      message.type === "collab:notes" &&
+      message.payload.workspaceId === workspaceId &&
+      message.payload.version === 2
+    );
+    owner.ws.send(JSON.stringify({
+      type: "collab:notes",
+      payload: {
+        workspaceId,
+        version: 2,
+        update,
+        content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Rich notes" }] }] },
+      },
+    }));
+    const richMessage = await richDelivery;
+    assert.equal(richMessage.payload.update, update);
+    const storedRichNotes = JSON.parse(latestPersistedNotes) as { version: number; update: string };
+    assert.equal(storedRichNotes.version, 2);
+    const restoredDoc = new Y.Doc();
+    Y.applyUpdate(restoredDoc, Buffer.from(storedRichNotes.update, "base64"));
+    assert.equal(restoredDoc.getMap("test").get("value"), "merged update");
+    ydoc.destroy();
+    restoredDoc.destroy();
 
     owner.ws.close();
     member.ws.close();

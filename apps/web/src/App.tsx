@@ -11,6 +11,10 @@ import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./componen
 import { CallModal } from "./components/CallModal.js";
 import { QrModal } from "./components/QrModal.js";
 import { StoryEditor } from "./components/StoryEditor.js";
+import WorkspaceNotesEditor, {
+  hasVisibleNotes,
+  type WorkspaceNotesEditorHandle,
+} from "./components/WorkspaceNotesEditor.js";
 import { createUuid } from "./services/ids.js";
 import {
   STORY_BGS,
@@ -215,90 +219,6 @@ function isChatMuted(chat: ChatItem): boolean {
     chat.mute &&
     (!chat.muteUntil || Date.parse(chat.muteUntil) > Date.now())
   );
-}
-
-function renderNotesMarkdownInline(text: string): React.ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g).map((part, index) => {
-    const bold = /^\*\*(.+)\*\*$/.exec(part);
-    if (bold) return <strong key={index}>{bold[1]}</strong>;
-    const italic = /^\*(.+)\*$/.exec(part);
-    if (italic) return <em key={index}>{italic[1]}</em>;
-    const code = /^`(.+)`$/.exec(part);
-    if (code) return <code key={index}>{code[1]}</code>;
-    return <React.Fragment key={index}>{part}</React.Fragment>;
-  });
-}
-
-function renderNotesMarkdown(
-  content: string,
-  onToggleTask?: (lineIndex: number) => void,
-): React.ReactNode {
-  const blocks: React.ReactNode[] = [];
-  let paragraph: string[] = [];
-  let listKind: "ul" | "ol" | null = null;
-  let listItems: Array<{ text: string; checked?: boolean; lineIndex: number }> = [];
-  const flushParagraph = () => {
-    if (paragraph.length) {
-      blocks.push(<p key={`p-${blocks.length}`}>{renderNotesMarkdownInline(paragraph.join(" "))}</p>);
-      paragraph = [];
-    }
-  };
-  const flushList = () => {
-    if (!listKind || !listItems.length) return;
-    const List = listKind;
-    blocks.push(
-      <List key={`list-${blocks.length}`}>
-        {listItems.map((item, index) => (
-          <li key={index}>
-            {item.checked !== undefined && (
-              <input
-                type="checkbox"
-                checked={item.checked}
-                disabled={!onToggleTask}
-                onChange={() => onToggleTask?.(item.lineIndex)}
-                aria-label={item.text}
-              />
-            )}
-            {renderNotesMarkdownInline(item.text)}
-          </li>
-        ))}
-      </List>
-    );
-    listKind = null;
-    listItems = [];
-  };
-
-  for (const [lineIndex, line] of content.split(/\r?\n/).entries()) {
-    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
-    if (heading) {
-      flushParagraph();
-      flushList();
-      const Tag = `h${heading[1]!.length}` as "h1" | "h2" | "h3";
-      blocks.push(<Tag key={`h-${blocks.length}`}>{renderNotesMarkdownInline(heading[2]!)}</Tag>);
-      continue;
-    }
-
-    const task = /^\s*[-*+]\s+\[([ xX])\]\s+(.+)$/.exec(line);
-    const unordered = /^\s*[-*+]\s+(.+)$/.exec(line);
-    const ordered = /^\s*\d+[.)]\s+(.+)$/.exec(line);
-    const kind = task || unordered ? "ul" : ordered ? "ol" : null;
-    if (kind) {
-      flushParagraph();
-      if (listKind && listKind !== kind) flushList();
-      listKind = kind;
-      listItems.push(task
-        ? { text: task[2]!, checked: task[1]!.toLowerCase() === "x", lineIndex }
-        : { text: (unordered ?? ordered)![1]!, lineIndex });
-      continue;
-    }
-
-    flushList();
-    if (!line.trim()) flushParagraph();
-    else paragraph.push(line);
-  }
-  flushParagraph();
-  flushList();
-  return blocks;
 }
 
 const DEFAULT_GROUP_PERMISSIONS: GroupPermissions = {
@@ -3045,8 +2965,8 @@ export function App() {
   const [wsBrushWidth, setWsBrushWidth] = useState(4);
   const [wsZoom, setWsZoom] = useState(1);
   const [wsNotes, setWsNotes] = useState(() => getStored("cs_notes", ""));
-  const [wsNotesPreview, setWsNotesPreview] = useState(false);
-  const wsNotesSyncTimerRef = useRef<number | null>(null);
+  const notesEditorRef = useRef<WorkspaceNotesEditorHandle>(null);
+  const noteTaskNamesRef = useRef<Set<string>>(new Set());
   const [wsTasks, setWsTasks] = useState<[string, boolean][]>(() =>
     getStored("cs_tasks", [
       ["Share the demo link", true],
@@ -3133,29 +3053,6 @@ export function App() {
   ) => {
     if (workspaceId) realtime.send(type, { ...payload, workspaceId });
   }, [workspaceId]);
-  const publishWorkspaceNotes = useCallback((content: string, debounceMs = 0) => {
-    if (wsNotesSyncTimerRef.current !== null) {
-      window.clearTimeout(wsNotesSyncTimerRef.current);
-      wsNotesSyncTimerRef.current = null;
-    }
-    if (!workspaceId) return;
-
-    const send = () => {
-      wsNotesSyncTimerRef.current = null;
-      realtime.send("collab:notes", { content, workspaceId });
-    };
-    if (debounceMs > 0) {
-      wsNotesSyncTimerRef.current = window.setTimeout(send, debounceMs);
-    } else {
-      send();
-    }
-  }, [workspaceId]);
-  useEffect(() => () => {
-    if (wsNotesSyncTimerRef.current !== null) {
-      window.clearTimeout(wsNotesSyncTimerRef.current);
-      wsNotesSyncTimerRef.current = null;
-    }
-  }, [publishWorkspaceNotes]);
   const clearPersistedWhiteboard = useCallback(() => {
     try {
       localStorage.removeItem("cs_whiteboard");
@@ -4387,10 +4284,6 @@ export function App() {
 
     const unsubNotes = realtime.subscribe("collab:notes", (payload: any) => {
       if (payload?.workspaceId === workspaceId && typeof payload.content === "string") {
-        if (wsNotesSyncTimerRef.current !== null) {
-          window.clearTimeout(wsNotesSyncTimerRef.current);
-          wsNotesSyncTimerRef.current = null;
-        }
         setWsNotes(payload.content);
       }
     });
@@ -7211,66 +7104,34 @@ export function App() {
     showToast("Sticky note added");
   };
 
-  const publishWorkspaceTasks = (tasks: [string, boolean][], syncNotes = true) => {
+  const publishWorkspaceTasks = (tasks: [string, boolean][]) => {
     setWsTasks(tasks);
     sendWorkspaceEvent("collab:task", { tasks });
-    if (!syncNotes) return;
-
-    const lines = wsNotes.split(/\r?\n/);
-    let notesChanged = false;
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index] ?? "";
-      const task = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*)$/.exec(line);
-      if (!task) continue;
-      const matchingTask = tasks.find(([text]) => text.trim() === task[4]?.trim());
-      if (!matchingTask || matchingTask[1] === (task[2]?.toLowerCase() === "x")) continue;
-      lines[index] = `${task[1]}${matchingTask[1] ? "x" : " "}${task[3]}${task[4]}`;
-      notesChanged = true;
-    }
-    if (notesChanged) {
-      const nextNotes = lines.join("\n");
-      setWsNotes(nextNotes);
-      publishWorkspaceNotes(nextNotes);
+    for (const [text, checked] of tasks) {
+      if (noteTaskNamesRef.current.has(text.trim())) {
+        notesEditorRef.current?.setTaskCompletion(text, checked);
+      }
     }
   };
 
-  const toggleWorkspaceNoteTask = (lineIndex: number) => {
-    const lines = wsNotes.split(/\r?\n/);
-    const line = lines[lineIndex] ?? "";
-    const task = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*)$/.exec(line);
-    if (!task) return;
-
-    const isComplete = task[2]?.toLowerCase() === "x";
-    const nextComplete = !isComplete;
-    lines[lineIndex] = `${task[1]}${nextComplete ? "x" : " "}${task[3]}${task[4]}`;
-    const taskText = task[4]?.trim() ?? "";
-    const taskIndex = wsTasks.findIndex(([text]) => text.trim() === taskText);
-    const nextTasks = taskIndex < 0
-      ? [...wsTasks, [taskText, nextComplete] as [string, boolean]]
-      : wsTasks.map((item, index) =>
-          index === taskIndex ? [item[0], nextComplete] as [string, boolean] : item
-        );
-    const nextNotes = lines.join("\n");
-    setWsNotes(nextNotes);
-    publishWorkspaceNotes(nextNotes);
-    publishWorkspaceTasks(nextTasks, false);
-  };
-
-  const handleInsertNotesFormat = (prefix: string, suffix: string) => {
-    const el = document.getElementById("nt") as HTMLTextAreaElement | null;
-    if (!el) return;
-    const start = el.selectionStart || 0;
-    const end = el.selectionEnd || 0;
-    const sel = wsNotes.substring(start, end);
-    const rep = `${prefix}${sel || ""}${suffix}`;
-    const nextVal = wsNotes.substring(0, start) + rep + wsNotes.substring(end);
-    setWsNotes(nextVal);
-    publishWorkspaceNotes(nextVal);
-    soundFx.playReaction();
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(start + prefix.length, end + prefix.length);
-    }, 10);
+  const handleNotesTasksChange = (noteTasks: { text: string; checked: boolean }[]) => {
+    const previousNoteTasks = noteTaskNamesRef.current;
+    const currentNoteTasks = new Set(noteTasks.map((task) => task.text.trim()));
+    noteTaskNamesRef.current = currentNoteTasks;
+    const mergedTasks = wsTasks
+      .filter(([text]) => !previousNoteTasks.has(text.trim()))
+      .map(([text, checked]) => [text, checked] as [string, boolean]);
+    for (const { text, checked } of noteTasks) {
+      const existing = mergedTasks.findIndex(([taskText]) => taskText.trim() === text.trim());
+      if (existing >= 0) mergedTasks[existing] = [mergedTasks[existing]?.[0] ?? text, checked];
+      else if (!previousNoteTasks.has(text.trim())) mergedTasks.push([text, checked]);
+    }
+    if (mergedTasks.length === wsTasks.length &&
+      mergedTasks.every(([text, checked], index) =>
+        text === wsTasks[index]?.[0] && checked === wsTasks[index]?.[1]
+      )) return;
+    setWsTasks(mergedTasks);
+    sendWorkspaceEvent("collab:task", { tasks: mergedTasks });
   };
 
   const gameZoneUsers = useMemo<GameZonePlayer[]>(() => platformUsers
@@ -10868,162 +10729,43 @@ export function App() {
                     <span style={{ color: "var(--acc)", fontSize: 13, animation: "p 1.5s infinite" }}>●</span>
                     <span style={{ fontSize: 13, fontWeight: 600 }}>Synced with everyone</span>
                   </div>
-
-                  <div className="notes-header-actions">
-                    <span className="notes-count">
-                      {wsNotes.trim() ? wsNotes.trim().split(/\s+/).length : 0} words · {wsNotes.length} characters
-                    </span>
+                  {hasVisibleNotes(wsNotes) && (
                     <button
                       className="notes-btn"
-                      aria-label="Copy notes"
+                      aria-label="Clear notes"
+                      style={{ color: "#ef5a5a", borderColor: "rgba(239, 90, 90, 0.3)" }}
                       onClick={() => {
-                        navigator.clipboard?.writeText(wsNotes);
-                        showToast("Notes copied to clipboard");
-                        soundFx.playSent();
+                        setDialogState({
+                          open: true,
+                          title: "Clear Notes?",
+                          description: "Are you sure you want to clear all shared notes? This will sync for everyone in the workspace.",
+                          okLabel: "Clear",
+                          isDanger: true,
+                          onOk: () => {
+                            notesEditorRef.current?.clear();
+                            showToast("Notes cleared");
+                          },
+                        });
                       }}
-                      title="Copy notes to clipboard"
+                      title="Clear notes"
                     >
-                      <Copy size={15} /><span>Copy</span>
+                      <Trash2 size={15} /><span>Clear</span>
                     </button>
-                    <button
-                      className="notes-btn"
-                      aria-label="Download notes"
-                      onClick={() => {
-                        const blob = new Blob([wsNotes], { type: "text/plain;charset=utf-8" });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `connectsphere-notes-${new Date().toISOString().slice(0, 10)}.txt`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                        showToast("Notes downloaded");
-                      }}
-                      title="Download notes as text file"
-                    >
-                      <Download size={15} /><span>Export</span>
-                    </button>
-                    {wsNotes.trim().length > 0 && (
-                      <button
-                        className="notes-btn"
-                        aria-label="Clear notes"
-                        style={{ color: "#ef5a5a", borderColor: "rgba(239, 90, 90, 0.3)" }}
-                        onClick={() => {
-                          setDialogState({
-                            open: true,
-                            title: "Clear Notes?",
-                            description: "Are you sure you want to clear all shared notes? This will sync for everyone on the call.",
-                            okLabel: "Clear",
-                            isDanger: true,
-                            onOk: () => {
-                              setWsNotes("");
-                              publishWorkspaceNotes("");
-                              showToast("Notes cleared");
-                            },
-                          });
-                        }}
-                        title="Clear notes"
-                      >
-                        <Trash2 size={15} /><span>Clear</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Rich Format Tools */}
-                <div className="notes-toolbar">
-                  <button
-                    className="notes-btn"
-                    type="button"
-                    aria-pressed={wsNotesPreview}
-                    onClick={() => setWsNotesPreview((preview) => !preview)}
-                    title={wsNotesPreview ? "Edit notes" : "Preview formatted notes"}
-                  >
-                    {wsNotesPreview ? "Edit" : "Preview"}
-                  </button>
-                  {!wsNotesPreview && (
-                    <>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("**", "**")}
-                    title="Bold"
-                  >
-                    <b>B</b>
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("*", "*")}
-                    title="Italic"
-                  >
-                    <i>I</i>
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("# ", "")}
-                    title="Heading 1"
-                  >
-                    H1
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("## ", "")}
-                    title="Heading 2"
-                  >
-                    H2
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("• ", "")}
-                    title="Bullet List"
-                  >
-                    • List
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("- [ ] ", "")}
-                    title="Task Checklist"
-                  >
-                    ☑ Task
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => handleInsertNotesFormat("`", "`")}
-                    title="Inline Code"
-                  >
-                    &lt;/&gt; Code
-                  </button>
-                  <button
-                    className="notes-btn"
-                    onClick={() => {
-                      const nowStr = `[${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}] `;
-                      handleInsertNotesFormat(nowStr, "");
-                    }}
-                    title="Insert current timestamp"
-                  >
-                    🕒 Time
-                  </button>
-                    </>
                   )}
                 </div>
-
-                {wsNotesPreview ? (
-                  <div className="notes-preview" aria-label="Formatted notes preview">
-                    {wsNotes.trim()
-                      ? renderNotesMarkdown(wsNotes, toggleWorkspaceNoteTask)
-                      : <p className="notes-preview-empty">Nothing to preview yet.</p>}
-                  </div>
-                ) : (
-                  <textarea
-                    id="nt"
-                    className="nt"
-                    value={wsNotes}
-                    onChange={(e) => {
-                      setWsNotes(e.target.value);
-                      publishWorkspaceNotes(e.target.value, 250);
-                    }}
-                    placeholder="Start typing. Everyone sees your notes live."
-                  />
-                )}
-                {!wsNotesPreview && !wsNotes.trim() && (
+                <WorkspaceNotesEditor
+                  key={workspaceId ?? "local"}
+                  ref={notesEditorRef}
+                  workspaceId={workspaceId}
+                  initialNotes={wsNotes}
+                  onContentChange={setWsNotes}
+                  onTasksChange={handleNotesTasksChange}
+                  onCopy={() => {
+                    showToast("Rich notes copied to clipboard");
+                    soundFx.playSent();
+                  }}
+                />
+                {!hasVisibleNotes(wsNotes) && (
                   <div className="notes-quick-start">
                     <span>Quick start</span>
                     <div className="notes-quick-start-options">
@@ -11046,14 +10788,8 @@ export function App() {
                           type="button"
                           className="notes-quick-start-button"
                           onClick={() => {
-                            setWsNotes(template.content);
-                            publishWorkspaceNotes(template.content);
+                            notesEditorRef.current?.setMarkdown(template.content);
                             showToast(`${template.label} template added`);
-                            window.setTimeout(() => {
-                              const textarea = document.getElementById("nt") as HTMLTextAreaElement | null;
-                              textarea?.focus();
-                              textarea?.setSelectionRange(template.content.length, template.content.length);
-                            }, 0);
                           }}
                         >
                           {template.label}

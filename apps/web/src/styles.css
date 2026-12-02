@@ -780,6 +780,45 @@ textarea:focus-visible {
   border-bottom-right-radius: 7px;
 }
 
+@media (min-width: 821px) {
+  .msgs {
+    padding: 18px 22px;
+  }
+
+  .msgs-content {
+    gap: 5px;
+  }
+
+  .m {
+    width: fit-content;
+    min-width: 72px;
+    max-width: min(62%, 500px);
+    margin-right: auto;
+    padding: 9px 12px 7px;
+  }
+
+  .m.me {
+    margin-right: 0;
+    margin-left: auto;
+  }
+
+  .m.call-summary,
+  .m.me.call-summary {
+    align-self: center;
+    margin-right: auto;
+    margin-left: auto;
+  }
+
+  .m .meta {
+    min-height: 14px;
+  }
+
+  .comp {
+    min-height: 56px;
+    margin: 0 14px 14px;
+  }
+}
+
 .message-link {
   color: inherit;
   text-decoration: underline;

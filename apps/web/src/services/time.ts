@@ -78,6 +78,9 @@ export function formatMessageDateDivider(timestamp: string | undefined, now = ne
 
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (isSameLocalDay(date, yesterday)) return "Yesterday";
+  if (date >= startOfWeek(now)) {
+    return date.toLocaleDateString([], { weekday: "long" });
+  }
 
   return date.toLocaleDateString([], {
     weekday: "long",

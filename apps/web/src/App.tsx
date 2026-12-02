@@ -11,8 +11,8 @@ import {
   formatCallTimestamp,
   formatConversationTimestamp,
   formatLastSeen,
-  formatMessageDateDivider,
 } from "./services/time.js";
+import { selectChatMessageLayout } from "./services/chatMessageLayout.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { getBrowserPushStatus } from "./services/pushNotifications.js";
 import { hasVisibleNotes } from "./services/notesContent.js";
@@ -107,6 +107,9 @@ export interface PollDataItem {
 export interface ChatMessage {
   id: string;
   type: "in" | "me" | "poll";
+  senderId?: string;
+  senderName?: string;
+  senderAvatar?: string;
   text: string;
   time: string;
   createdAt?: string;
@@ -133,6 +136,8 @@ type MessageHistoryPage = {
   messages?: Array<{
     id?: string;
     senderId?: string;
+    senderName?: string;
+    senderAvatar?: string;
     text?: string;
     timestamp?: string;
     status?: "pending" | "sent" | "delivered" | "read" | "scheduled";
@@ -642,6 +647,9 @@ function mapHistoryMessage(
   return {
     id: message.id,
     type: pollData ? "poll" : message.senderId === currentUserId ? "me" : "in",
+    ...(message.senderId ? { senderId: message.senderId } : {}),
+    ...(message.senderName ? { senderName: message.senderName } : {}),
+    ...(message.senderAvatar ? { senderAvatar: message.senderAvatar } : {}),
     text: message.text ?? "",
     time: Number.isNaN(timestamp.getTime())
       ? getNow()
@@ -1542,15 +1550,8 @@ export function App() {
     }
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
   }, [chats, isConversationListLoading]);
-  const messageDateDividers = useMemo(() => {
-    let previousDateDivider = "";
-    return currentChat.msgs.map((message) => {
-      const dateDivider = formatMessageDateDivider(message.createdAt, new Date(lastSeenClock));
-      if (!dateDivider || dateDivider === previousDateDivider) return "";
-      previousDateDivider = dateDivider;
-      return dateDivider;
-    });
-  }, [currentChat.msgs, lastSeenClock]);
+  const isCurrentChatGroup = currentChat.type === "group" ||
+    (currentChat.type === "locked" && currentChat.unlockedType === "group");
   const isCurrentChatMessagesLoading = Boolean(
     currentChat.conversationId &&
     loadingMessagesConversationId === currentChat.conversationId &&
@@ -2367,6 +2368,12 @@ export function App() {
   // Registered Platform Members for user discovery, search & suggestions
   const [platformUsers, setPlatformUsers] = useState<PlatformUser[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const messageLayouts = useMemo(() => selectChatMessageLayout(
+    currentChat.msgs,
+    currentUserId,
+    isCurrentChatGroup,
+    new Date(lastSeenClock),
+  ), [currentChat.msgs, isCurrentChatGroup, currentUserId, lastSeenClock]);
   useEffect(() => {
     if (!isLoggedIn || !currentUserId) return;
     let active = true;
@@ -4249,6 +4256,9 @@ export function App() {
       const newMsg: ChatMessage = {
         id: msg.id,
         type: msg.pollData ? "poll" : "in",
+        ...(senderId ? { senderId } : {}),
+        ...(typeof msg.senderName === "string" ? { senderName: msg.senderName } : {}),
+        ...(typeof msg.senderAvatar === "string" ? { senderAvatar: msg.senderAvatar } : {}),
         text,
         time: msg.time || getNow(),
         createdAt: receivedAt,
@@ -5170,29 +5180,38 @@ export function App() {
     };
   }, [isLoggedIn, currentUserId, activeCall?.callId, activeCall?.ownerUserId, activeCall?.resumePending]);
 
-  // Real Disappearing Messages Auto-Expiry Worker
+  // Schedule expiry at the next message deadline instead of scanning every chat each second.
   useEffect(() => {
-    const worker = setInterval(() => {
+    let nextExpiry = Number.POSITIVE_INFINITY;
+    for (const chat of chats) {
+      for (const message of chat.msgs) {
+        if (message.expiresAt && message.expiresAt < nextExpiry) {
+          nextExpiry = message.expiresAt;
+        }
+      }
+    }
+    if (!Number.isFinite(nextExpiry)) return;
+
+    const worker = window.setTimeout(() => {
       const now = Date.now();
-      setChats((prev) => {
+      setChats((previous) => {
         let changed = false;
-        const next = prev.map((c) => {
-          const alive = c.msgs.filter((m) => !m.expiresAt || m.expiresAt > now);
-          if (alive.length !== c.msgs.length) {
-            changed = true;
-            return {
-              ...c,
-              msgs: alive,
-              last: alive.length > 0 ? (alive[alive.length - 1]?.text || "Messages expired") : "Messages expired",
-            };
-          }
-          return c;
+        const next = previous.map((chat) => {
+          const alive = chat.msgs.filter((message) => !message.expiresAt || message.expiresAt > now);
+          if (alive.length === chat.msgs.length) return chat;
+          changed = true;
+          return {
+            ...chat,
+            msgs: alive,
+            last: alive.length > 0 ? (alive[alive.length - 1]?.text || "Messages expired") : "Messages expired",
+          };
         });
-        return changed ? next : prev;
+        return changed ? next : previous;
       });
-    }, 1000);
-    return () => clearInterval(worker);
-  }, []);
+    }, Math.max(0, nextExpiry - Date.now()));
+
+    return () => window.clearTimeout(worker);
+  }, [chats]);
 
   // Open visible chats at the latest message without jumping on edits or reactions.
   useLayoutEffect(() => {
@@ -6203,6 +6222,9 @@ export function App() {
     const newMsg: ChatMessage = {
       id: createUuid(),
       type: "me",
+      ...(currentUserId ? { senderId: currentUserId } : {}),
+      senderName: userProfile.name,
+      senderAvatar: userProfile.avatar || userProfile.name[0] || "",
       text: text || (messageFields.image ? "📷 Photo" : messageFields.doc ? "📄 Document" : messageFields.audioUrl || audioBlob ? "🎤 Voice note" : "Message"),
       time: getNow(),
       createdAt: sentAt,
@@ -6876,14 +6898,14 @@ export function App() {
   };
 
   const touchTapTimerRef = useRef<Record<string, number>>({});
-  const handleMessageTouch = (msgIdx: number, msgId: string) => {
+  const handleMessageTouch = (message: ChatMessage) => {
     const now = Date.now();
-    const previousTap = touchTapTimerRef.current[msgId] || 0;
+    const previousTap = touchTapTimerRef.current[message.id] || 0;
     if (now - previousTap < 450) {
-      handleDoubleClickMessage(msgIdx);
-      touchTapTimerRef.current[msgId] = 0;
+      handleDoubleClickMessage(message);
+      touchTapTimerRef.current[message.id] = 0;
     } else {
-      touchTapTimerRef.current[msgId] = now;
+      touchTapTimerRef.current[message.id] = now;
     }
   };
 
@@ -6921,8 +6943,7 @@ export function App() {
   };
 
   // Double Click / Double Tap Reaction (Instagram Heart Pop)
-  const handleDoubleClickMessage = (msgIdx: number) => {
-    const message = currentChat.msgs[msgIdx];
+  const handleDoubleClickMessage = (message: ChatMessage) => {
     const conversationId = currentChat.conversationId;
     if (!message || !conversationId || !/^[0-9a-f-]{36}$/i.test(message.id)) {
       showToast("This message cannot be reacted to yet.");
@@ -9455,22 +9476,53 @@ export function App() {
             increaseViewportBy={{ top: 600, bottom: 400 }}
             followOutput="auto"
             itemContent={(idx, m) => {
-            const isMe = m.type === "me";
-            const dateDivider = messageDateDividers[idx];
+            const layout = messageLayouts[idx];
+            const isMe = layout?.isOutgoing ?? m.type === "me";
+            const dateDivider = layout?.dateDivider ?? "";
             const isCallSummary = /^(?:voice|video) call ·/i.test(m.text.trim());
+            const messagePreviews = m.linkPreviewDisabled ? [] : getLinkPreviews(m.text);
             const isLinkOnlyMessage =
               !m.linkPreviewDisabled &&
               /^https?:\/\/\S+$/i.test(m.text.trim()) &&
-              getLinkPreviews(m.text).length > 0;
+              messagePreviews.length > 0;
             const reactionsList = m.reactions ? Object.values(m.reactions) : [];
             const uniqueReactions = [...new Set(reactionsList)];
-            const messagePreviews = m.linkPreviewDisabled ? [] : getLinkPreviews(m.text);
+            const hasInlineMeta = Boolean(
+              m.text.trim() &&
+              !m.image &&
+              !m.doc &&
+              !m.audioUrl &&
+              !m.contact &&
+              !m.pollData &&
+              m.type !== "poll" &&
+              !isCallSummary &&
+              !isLinkOnlyMessage &&
+              messagePreviews.length === 0
+            );
+            const senderProfile = layout?.senderId
+              ? resolveReactionProfile(layout.senderId)
+              : { name: m.senderName || "Unknown user", avatar: getSafeAvatar(m.senderAvatar, m.senderName || "Unknown user") };
+            const senderName = m.senderName || senderProfile.name;
+            const senderAvatar = m.senderAvatar
+              ? getSafeAvatar(m.senderAvatar, senderName)
+              : senderProfile.avatar;
+            const clusterPosition = layout?.clusterPosition ?? "single";
+            const senderColorIndex = layout?.senderColorIndex ?? 0;
 
             return (
               <React.Fragment>
                 {dateDivider && <div className="day">{dateDivider}</div>}
-                <div
-                  className={`m ${isMe ? "me" : ""} ${m.status === "read" ? "read" : ""} ${isCallSummary ? "call-summary" : ""} ${activeMessageOptionsId === m.id ? "message-options-open" : ""}`}
+                <div className={`message-entry ${isMe ? "is-outgoing" : "is-incoming"} ${isCurrentChatGroup ? "is-group" : ""} cluster-${clusterPosition}`}>
+                  {!isMe && isCurrentChatGroup && (
+                    <span className="message-avatar-slot" aria-hidden="true">
+                      {layout?.showSenderAvatar && (
+                        <img src={senderAvatar} alt="" className="message-sender-avatar" />
+                      )}
+                    </span>
+                  )}
+                  <div className="message-bubble-column">
+                  <div
+                  className={`m ${isMe ? "me" : ""} ${m.status === "read" ? "read" : ""} ${isCallSummary ? "call-summary" : ""} ${hasInlineMeta ? "has-inline-meta" : ""} ${layout?.showSenderName ? `has-sender-name sender-color-${senderColorIndex}` : ""} cluster-${clusterPosition} ${activeMessageOptionsId === m.id ? "message-options-open" : ""}`}
                   tabIndex={0}
                   onClick={(e) => {
                     if (
@@ -9483,7 +9535,7 @@ export function App() {
                   }}
                   onDoubleClick={() => {
                     if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-                      handleDoubleClickMessage(idx);
+                      handleDoubleClickMessage(m);
                     }
                   }}
                   onTouchEnd={(e) => {
@@ -9493,7 +9545,7 @@ export function App() {
                     ) {
                       return;
                     }
-                    handleMessageTouch(idx, m.id);
+                    handleMessageTouch(m);
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -9536,6 +9588,11 @@ export function App() {
                   </button>
 
                   {/* Reply Quote Banner */}
+                  {layout?.showSenderName && (
+                    <span className={`message-sender-name sender-color-${senderColorIndex}`}>
+                      {senderName}
+                    </span>
+                  )}
                   {m.replyTo && <div className="reply">{m.replyTo}</div>}
 
                   {/* Image Attachment */}
@@ -9677,7 +9734,7 @@ export function App() {
                       <small>{m.audioDuration || "0:14"}</small>
                     </div>
                   ) : (
-                    isLinkOnlyMessage ? null : renderMessageLinks(m.text)
+                    isLinkOnlyMessage ? null : <span className="message-text">{renderMessageLinks(m.text)}</span>
                   )}
 
                   {messagePreviews.map((preview) => (
@@ -9689,7 +9746,7 @@ export function App() {
                   ))}
 
                   {/* Metadata & Status */}
-                  <div className="meta">
+                  <div className={`meta ${hasInlineMeta ? "meta-inline" : ""}`}>
                     {m.starred && <span>⭐</span>}
                     {m.isEdited && <small style={{ opacity: 0.72 }}>edited</small>}
                     <span>{m.time}</span>
@@ -9700,6 +9757,10 @@ export function App() {
                             <circle cx="12" cy="12" r="8" />
                             <path d="M12 8v4l3 2" />
                           </svg>
+                        ) : m.status === "sent" ? (
+                          <svg className="ticks" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="m5 12 4 4L19 6" />
+                          </svg>
                         ) : (
                           <svg className="ticks" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <path d="m2 13 4 4L14 8M10 15l2 2 8-9" />
@@ -9708,30 +9769,32 @@ export function App() {
                       </span>
                     )}
                   </div>
-                </div>
+                  </div>
 
-                {/* Keep a fixed reaction slot so toggling reactions cannot shift messages. */}
-                <div
-                  className={`rxo ${isMe ? "me" : ""}${reactionsList.length > 0 ? " anim-pop" : " empty"}`}
-                  aria-hidden={reactionsList.length === 0}
-                >
-                  {reactionsList.length > 0 && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMsgReactionsModal(m);
-                        setMsgReactionsFilter("all");
-                      }}
-                      aria-label="View who reacted"
-                    >
-                      {uniqueReactions.slice(0, 3).map((em, i) => (
-                        <span key={i} className="rx-em">
-                          {em}
-                        </span>
-                      ))}
-                      {reactionsList.length > 1 && <small>{reactionsList.length}</small>}
-                    </button>
-                  )}
+                  {/* Keep a fixed reaction slot so toggling reactions cannot shift messages. */}
+                  <div
+                    className={`rxo ${isMe ? "me" : ""}${reactionsList.length > 0 ? " anim-pop" : " empty"}`}
+                    aria-hidden={reactionsList.length === 0}
+                  >
+                    {reactionsList.length > 0 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMsgReactionsModal(m);
+                          setMsgReactionsFilter("all");
+                        }}
+                        aria-label="View who reacted"
+                      >
+                        {uniqueReactions.slice(0, 3).map((em, i) => (
+                          <span key={i} className="rx-em">
+                            {em}
+                          </span>
+                        ))}
+                        {reactionsList.length > 1 && <small>{reactionsList.length}</small>}
+                      </button>
+                    )}
+                  </div>
+                  </div>
                 </div>
               </React.Fragment>
             );
@@ -14189,6 +14252,9 @@ export function App() {
                 const newPollMsg: ChatMessage = {
                   id: createUuid(),
                   type: "poll",
+                  ...(currentUserId ? { senderId: currentUserId } : {}),
+                  senderName: userProfile.name,
+                  senderAvatar: userProfile.avatar || userProfile.name[0] || "",
                   text: pollQuestion.trim(),
                   time: getNow(),
                   pollData: {

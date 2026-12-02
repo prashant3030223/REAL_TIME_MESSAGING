@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { apiFetch as fetch } from "../services/api.js";
 import type { FormEvent } from "react";
 import { Phone, ArrowLeft, Check, Sparkles, AlertCircle, RefreshCw, Camera, ShieldCheck } from "lucide-react";
 import type { User } from "../services/types.js";

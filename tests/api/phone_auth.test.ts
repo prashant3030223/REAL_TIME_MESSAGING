@@ -8,10 +8,14 @@ import { createApp } from "../../apps/api/src/app.js";
 import { SESSION_COOKIE_NAME } from "../../apps/api/src/auth.js";
 import { normalizePhoneNumber } from "../../apps/api/src/sms.js";
 
-async function withServer(run: (baseUrl: string) => Promise<void>, database?: Pool) {
+async function withServer(
+  run: (baseUrl: string) => Promise<void>,
+  database?: Pool,
+  options: { secureCookies?: boolean; corsOrigin?: string } = {},
+) {
   process.env.NODE_ENV = "test";
   const logger = pino({ enabled: false });
-  const app = createApp({ logger, database });
+  const app = createApp({ logger, database, ...options });
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -162,6 +166,52 @@ test("WhatsApp OTP send, verification, and profile setup full flow", async () =>
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone: "+919756996666" }),
+    });
+
+    test("native WebView sign-in gets a cross-site secure cookie while web sessions stay strict", async () => {
+      await withServer(async (baseUrl) => {
+        for (const [nativeOrigin, phone] of [
+          ["capacitor://localhost", "+15551230002"],
+          ["https://localhost", "+15551230004"],
+        ]) {
+          const sendOtp = await fetch(`${baseUrl}/api/auth/send-otp`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Origin: nativeOrigin },
+            body: JSON.stringify({ phone }),
+          });
+          const sent = await sendOtp.json() as { devOtp?: string };
+          assert.ok(sent.devOtp);
+
+          const nativeSignIn = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Origin: nativeOrigin },
+            body: JSON.stringify({ phone, otp: sent.devOtp }),
+          });
+          assert.equal(nativeSignIn.status, 200);
+          assert.equal(nativeSignIn.headers.get("access-control-allow-origin"), nativeOrigin);
+          assert.equal(nativeSignIn.headers.get("access-control-allow-credentials"), "true");
+          assert.match(nativeSignIn.headers.get("set-cookie") ?? "", /;\s*Secure/i);
+          assert.match(nativeSignIn.headers.get("set-cookie") ?? "", /;\s*SameSite=None/i);
+        }
+
+        const webSendOtp = await fetch(`${baseUrl}/api/auth/send-otp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone: "+15551230003" }),
+        });
+        const webSent = await webSendOtp.json() as { devOtp?: string };
+        assert.ok(webSent.devOtp);
+        const webSignIn = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone: "+15551230003", otp: webSent.devOtp }),
+        });
+        assert.equal(webSignIn.status, 200);
+        assert.match(webSignIn.headers.get("set-cookie") ?? "", /;\s*SameSite=Strict/i);
+      }, undefined, {
+        secureCookies: true,
+        corsOrigin: "capacitor://localhost,https://localhost",
+      });
     });
     assert.equal(sendRes.status, 200);
     const sendBody = await sendRes.json() as any;

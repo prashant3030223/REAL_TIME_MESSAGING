@@ -1,3 +1,6 @@
+import { Capacitor } from "@capacitor/core";
+import { apiFetch as fetch } from "./api.js";
+
 export type BrowserPushStatus = {
   supported: boolean;
   permission: NotificationPermission | "unsupported";
@@ -40,6 +43,15 @@ async function readError(response: Response, fallback: string): Promise<string> 
 }
 
 export async function getBrowserPushStatus(): Promise<BrowserPushStatus> {
+  if (Capacitor.isNativePlatform()) {
+    return {
+      supported: false,
+      permission: "unsupported",
+      subscribed: false,
+      requiresHomeScreenInstall: false,
+    };
+  }
+
   const supported = typeof window !== "undefined" &&
     "Notification" in window &&
     "serviceWorker" in navigator &&

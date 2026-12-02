@@ -14,6 +14,7 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PASSWORD_HASH_BYTES = 64;
 const SCRYPT_OPTIONS = { N: 32_768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_COOKIE_NAME = "connectsphere_session";
+const NATIVE_WEBVIEW_ORIGINS = new Set(["capacitor://localhost", "https://localhost"]);
 
 const loginSchema = z.object({
   email: z.string().trim().min(1).max(254),
@@ -286,21 +287,26 @@ function publicUser(user: PublicUser) {
   };
 }
 
-function setSessionCookie(response: Response, token: string, secureCookies: boolean) {
+function sessionCookieSameSite(request: Request, secureCookies: boolean): "strict" | "none" {
+  const origin = request.get("origin");
+  return secureCookies && origin && NATIVE_WEBVIEW_ORIGINS.has(origin) ? "none" : "strict";
+}
+
+function setSessionCookie(request: Request, response: Response, token: string, secureCookies: boolean) {
   response.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     secure: secureCookies,
-    sameSite: "strict",
+    sameSite: sessionCookieSameSite(request, secureCookies),
     path: "/",
     maxAge: SESSION_TTL_MS,
   });
 }
 
-function clearSessionCookie(response: Response, secureCookies: boolean) {
+function clearSessionCookie(request: Request, response: Response, secureCookies: boolean) {
   response.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     secure: secureCookies,
-    sameSite: "strict",
+    sameSite: sessionCookieSameSite(request, secureCookies),
     path: "/",
   });
 }
@@ -511,7 +517,7 @@ export function createAuthRouter(
         const client = await database.connect();
         try {
           const token = await createSession(client, user.id);
-          setSessionCookie(response, token, secureCookies);
+          setSessionCookie(request, response, token, secureCookies);
         } finally {
           client.release();
         }
@@ -536,7 +542,7 @@ export function createAuthRouter(
       }
       const token = randomBytes(32).toString("base64url");
       inMemorySessions.set(token, { userId: user.id, expiresAt: Date.now() + SESSION_TTL_MS });
-      setSessionCookie(response, token, secureCookies);
+      setSessionCookie(request, response, token, secureCookies);
     }
 
     response.status(200).json({
@@ -675,7 +681,7 @@ export function createAuthRouter(
       if (!user) throw new Error("User insert returned no row.");
       const token = await createSession(client, user.id);
       await client.query("COMMIT");
-      setSessionCookie(response, token, secureCookies);
+      setSessionCookie(request, response, token, secureCookies);
       response.status(201).json({ user: publicUser(user) });
     } catch (error) {
       await client.query("ROLLBACK");
@@ -725,7 +731,7 @@ export function createAuthRouter(
     } finally {
       client.release();
     }
-    setSessionCookie(response, token, secureCookies);
+    setSessionCookie(request, response, token, secureCookies);
     response.status(200).json({ user: publicUser(stored) });
   });
 
@@ -826,7 +832,7 @@ export function createAuthRouter(
       client.release();
     }
 
-    setSessionCookie(response, token, secureCookies);
+    setSessionCookie(request, response, token, secureCookies);
     response.status(200).json({
       success: true,
       user: publicUser(updatedUser),
@@ -875,14 +881,14 @@ export function createAuthRouter(
         [hashToken(token)],
       );
     } else if (process.env.NODE_ENV !== "test" && !database) {
-      clearSessionCookie(response, secureCookies);
+      clearSessionCookie(request, response, secureCookies);
       throw new ApiError(503, "SERVICE_UNAVAILABLE", "Account services are not configured.");
     }
     if (token) {
       inMemorySessions.delete(token);
       inMemoryAppPinVerifiedSessions.delete(token);
     }
-    clearSessionCookie(response, secureCookies);
+    clearSessionCookie(request, response, secureCookies);
     response.status(204).end();
   });
 
@@ -1401,7 +1407,7 @@ export function createAuthRouter(
       }
     } else {
       if (process.env.NODE_ENV !== "test") {
-        clearSessionCookie(response, secureCookies);
+        clearSessionCookie(request, response, secureCookies);
         databaseRequired(database);
       }
       const session = inMemorySessions.get(token);
@@ -1427,7 +1433,7 @@ export function createAuthRouter(
       }
     }
 
-    clearSessionCookie(response, secureCookies);
+    clearSessionCookie(request, response, secureCookies);
     response.status(204).end();
   });
 

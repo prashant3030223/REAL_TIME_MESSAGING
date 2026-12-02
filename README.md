@@ -60,6 +60,7 @@
 ## Architecture & Technology Stack
 
 - **Frontend**: React 19, TypeScript, Vite 8, Lucide React, Web Audio API synthesizer, HTML5 Canvas.
+- **Native mobile**: Capacitor 8 with Android and iOS projects generated from the same Vite production bundle.
 - **Backend**: Node.js, Express 5, TypeScript (tsx), Helmet, Cookie Parser, Zod, Pino structured logging.
 - **Algorithms**: `PredictiveCallRecoveryEstimator` rolling window trend estimator (`src/call-recovery/`).
 
@@ -100,6 +101,10 @@ npm run build
 ---
 
 ## Production Deployment
+
+### Android and iOS applications
+
+The existing React/Vite frontend is packaged with Capacitor; the Express/PostgreSQL backend remains deployed as-is. See [docs/MOBILE_BUILD.md](docs/MOBILE_BUILD.md) for native development, API/CORS configuration, Codemagic cloud builds, signing, BrowserStack testing, and known credential-dependent features.
 
 ### Required production configuration
 

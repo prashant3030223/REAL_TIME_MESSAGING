@@ -1,0 +1,62 @@
+workflows:
+  android-release:
+    name: Connect Sphere Android release
+    max_build_duration: 120
+    instance_type: linux_x2
+    environment:
+      node: 22.12.0
+      groups:
+        - connectsphere-mobile
+      android_signing:
+        - connectsphere_android_release
+    scripts:
+      - name: Install dependencies and build the web bundle
+        script: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build:mobile
+      - name: Configure Android SDK location
+        script: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/android/local.properties"
+      - name: Build signed Android APK and AAB
+        script: |
+          cd "$CM_BUILD_DIR/android"
+          ./gradlew --no-daemon \
+            -PversionCode="$BUILD_NUMBER" \
+            -PversionName="1.0.$BUILD_NUMBER" \
+            assembleRelease bundleRelease
+    artifacts:
+      - android/app/build/outputs/**/*.apk
+      - android/app/build/outputs/**/*.aab
+
+  ios-release:
+    name: Connect Sphere iOS release
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      node: 22.12.0
+      groups:
+        - connectsphere-mobile
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.connectsphere.app
+    scripts:
+      - name: Install dependencies and build the web bundle
+        script: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build:mobile
+      - name: Configure iOS signing profiles
+        script: xcode-project use-profiles
+      - name: Set iOS build number
+        script: xcrun agvtool new-version -all "$BUILD_NUMBER"
+      - name: Build signed iOS IPA
+        script: |
+          xcode-project build-ipa \
+            --project "$CM_BUILD_DIR/ios/App/App.xcodeproj" \
+            --scheme App
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log

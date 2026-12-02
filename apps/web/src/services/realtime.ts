@@ -1,4 +1,5 @@
 import type { User, Message, CollaborativeDoc, WebRtcTelemetrySample } from "./types.js";
+import { getRealtimeUrl } from "./api.js";
 
 type RealtimeEventType =
   | "connection:ack"
@@ -159,9 +160,7 @@ class RealtimeClient {
     }
 
     try {
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host = window.location.host;
-      const wsUrl = `${protocol}//${host}/ws`;
+      const wsUrl = getRealtimeUrl(window.location.href, import.meta.env.VITE_API_BASE_URL);
 
       const socket = new WebSocket(wsUrl);
       this.ws = socket;

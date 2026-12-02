@@ -1,3 +1,6 @@
+import { Capacitor } from "@capacitor/core";
+import { Haptics, ImpactStyle } from "@capacitor/haptics";
+
 let audioCtx: AudioContext | null = null;
 let soundsEnabled = true;
 
@@ -31,6 +34,19 @@ function withAudioContext(fn: (ctx: AudioContext) => void): void {
  * Mobile Haptic Feedback helper
  */
 export function triggerHaptic(pattern: number | number[] = 12): void {
+  if (Capacitor.isNativePlatform()) {
+    const intensity = Array.isArray(pattern) ? Math.max(...pattern) : pattern;
+    const style = intensity >= 100
+      ? ImpactStyle.Heavy
+      : intensity >= 25
+        ? ImpactStyle.Medium
+        : ImpactStyle.Light;
+    void Haptics.impact({ style }).catch((error: unknown) => {
+      console.warn("Native haptic feedback is unavailable:", error);
+    });
+    return;
+  }
+
   if (typeof window !== "undefined" && "navigator" in window && typeof navigator.vibrate === "function") {
     try {
       navigator.vibrate(pattern);

@@ -1,3 +1,6 @@
+import { Capacitor } from "@capacitor/core";
+import { Share } from "@capacitor/share";
+
 const usernamePattern = /^[a-z0-9_]{3,30}$/i;
 
 export type InviteShareResult = "shared" | "copied" | "cancelled" | "manual";
@@ -23,6 +26,20 @@ function isShareCanceled(error: unknown): boolean {
 }
 
 export async function shareInviteUrl(url: string): Promise<InviteShareResult> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Share.share({
+        title: "Join me on ConnectSphere",
+        text: "Connect with me on ConnectSphere.",
+        url,
+        dialogTitle: "Share invite",
+      });
+      return "shared";
+    } catch (error) {
+      if (isShareCanceled(error)) return "cancelled";
+    }
+  }
+
   if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
     try {
       await navigator.share({

@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
+import { App as CapacitorApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { ChevronDown, Clock3, Copy, Download, Eye, MessageCircle, Phone, PhoneOff, Plus, Send, SkipForward, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
 import { soundFx, triggerHaptic } from "./services/soundFx.js";
 import { realtime } from "./services/realtime.js";
+import { apiFetch as fetch } from "./services/api.js";
 import {
   formatCallTimestamp,
   formatConversationTimestamp,
@@ -636,10 +639,47 @@ export function App() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [showAllSharedItems, setShowAllSharedItems] = useState(false);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
-
-  // Settings sub-section & details view on mobile
   const [settingsSection, setSettingsSection] = useState<"profile" | "appear" | "sec" | "acc">("profile");
   const [settingsDetailOpen, setSettingsDetailOpen] = useState(false);
+
+  const nativeBackState = useRef({ activeTab, infoOpen, mobileChatOpen, settingsDetailOpen });
+  nativeBackState.current = { activeTab, infoOpen, mobileChatOpen, settingsDetailOpen };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let active = true;
+    let removeListener: (() => void) | undefined;
+    void CapacitorApp.addListener("backButton", ({ canGoBack }) => {
+      const state = nativeBackState.current;
+      if (state.infoOpen) {
+        setInfoOpen(false);
+      } else if (state.settingsDetailOpen) {
+        setSettingsDetailOpen(false);
+      } else if (state.mobileChatOpen) {
+        setMobileChatOpen(false);
+      } else if (state.activeTab !== "chats") {
+        setActiveTab("chats");
+      } else if (canGoBack) {
+        window.history.back();
+      } else {
+        void CapacitorApp.exitApp();
+      }
+    }).then((listener) => {
+      if (active) {
+        removeListener = () => void listener.remove();
+      } else {
+        void listener.remove();
+      }
+    }).catch((error: unknown) => {
+      console.error("Could not register the native back-button handler:", error);
+    });
+
+    return () => {
+      active = false;
+      removeListener?.();
+    };
+  }, []);
 
   // Filter & Search
   const [chatFilter, setChatFilter] = useState<"all" | "unread" | "groups" | "locked">("all");

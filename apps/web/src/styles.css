@@ -3396,6 +3396,7 @@ html.rm * {
   padding-left: 0.25em;
 }
 
+.notes-editor-content .workspace-task-item,
 .notes-editor-content [data-type="taskItem"] {
   display: grid;
   grid-template-columns: 1.25rem minmax(0, 1fr);
@@ -3403,6 +3404,7 @@ html.rm * {
   gap: 8px;
 }
 
+.notes-editor-content .workspace-task-item > label,
 .notes-editor-content [data-type="taskItem"] > label {
   grid-column: 1;
   grid-row: 1;
@@ -3412,12 +3414,14 @@ html.rm * {
   padding-top: 0.45em;
 }
 
+.notes-editor-content .workspace-task-item > div,
 .notes-editor-content [data-type="taskItem"] > div {
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
 }
 
+.notes-editor-content .workspace-task-item > div > p:first-child,
 .notes-editor-content [data-type="taskItem"] > div > p:first-child {
   margin-top: 0.45em;
 }

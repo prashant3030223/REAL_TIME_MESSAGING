@@ -49,7 +49,7 @@ const REMOTE_ORIGIN = Symbol("remote-workspace-notes");
 const NOTE_EXTENSIONS = [
   StarterKit.configure({ undoRedo: false }),
   TaskList,
-  TaskItem.configure({ nested: true }),
+  TaskItem.configure({ nested: true, HTMLAttributes: { class: "workspace-task-item" } }),
   Placeholder.configure({ placeholder: "Start typing. Everyone sees your notes live." }),
   Extension.create({
     name: "notesMarkdownShortcuts",

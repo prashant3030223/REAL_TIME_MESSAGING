@@ -16,7 +16,7 @@ import {
   useState,
 } from "react";
 import * as Y from "yjs";
-import type { JSONContent } from "@tiptap/core";
+import type { Editor, JSONContent } from "@tiptap/core";
 import { realtime } from "../services/realtime.js";
 
 type StoredNotes = {
@@ -56,7 +56,7 @@ const NOTE_EXTENSIONS = [
     addInputRules() {
       return [
         new InputRule({
-          find: /^\[([ xX])\]\s$/,
+          find: /^\s*(?:[-*+]\s+)?\[([ xX])\]\s$/,
           handler: ({ chain, range, match }) => {
             chain()
               .deleteRange(range)
@@ -225,6 +225,31 @@ function collectTaskItems(document: JSONContent): TaskItemValue[] {
   return tasks.filter((task) => task.text);
 }
 
+function removeTaskMarkdownMarkers(editor: Editor): void {
+  editor.commands.command(({ tr, state }) => {
+    const markers: Array<{ position: number; length: number; checked: boolean }> = [];
+    state.doc.descendants((node, position) => {
+      if (node.type.name !== "taskItem" || node.firstChild?.type.name !== "paragraph") return;
+      const marker = /^\s*(?:[-*+]\s+)?\[([ xX])\]\s+/.exec(node.firstChild.textContent);
+      if (marker) {
+        markers.push({
+          position,
+          length: marker[0].length,
+          checked: marker[1]?.toLowerCase() === "x",
+        });
+      }
+    });
+    for (const marker of markers.reverse()) {
+      tr.delete(marker.position + 2, marker.position + 2 + marker.length);
+      const task = tr.doc.nodeAt(marker.position);
+      if (task?.type.name === "taskItem" && Boolean(task.attrs.checked) !== marker.checked) {
+        tr.setNodeMarkup(marker.position, undefined, { ...task.attrs, checked: marker.checked });
+      }
+    }
+    return markers.length > 0;
+  });
+}
+
 function visibleInline(nodes: JSONContent[] = []): string {
   return nodes.map((node) =>
     node.type === "hardBreak" ? "\n" : node.text ?? ""
@@ -338,6 +363,7 @@ const WorkspaceNotesEditor = forwardRef<WorkspaceNotesEditorHandle, Props>(
     const editorRef = useRef<ReturnType<typeof useEditor>>(null);
     const callbacksRef = useRef({ onContentChange, onTasksChange });
     const initialNotesRef = useRef(initialNotes);
+    const normalizingTaskRef = useRef(false);
     callbacksRef.current = { onContentChange, onTasksChange };
     const [activeState, setActiveState] = useState(0);
     const [exportOpen, setExportOpen] = useState(false);
@@ -358,6 +384,14 @@ const WorkspaceNotesEditor = forwardRef<WorkspaceNotesEditorHandle, Props>(
       onSelectionUpdate: () => setActiveState((value) => value + 1),
       onUpdate: ({ editor: currentEditor }) => {
         setActiveState((value) => value + 1);
+        if (!normalizingTaskRef.current) {
+          normalizingTaskRef.current = true;
+          try {
+            removeTaskMarkdownMarkers(currentEditor);
+          } finally {
+            normalizingTaskRef.current = false;
+          }
+        }
         const json = currentEditor.getJSON();
         const text = currentEditor.getText();
         setPlainText(text);
@@ -440,6 +474,7 @@ const WorkspaceNotesEditor = forwardRef<WorkspaceNotesEditorHandle, Props>(
           uniqueClient.destroy();
         }
       }
+      removeTaskMarkdownMarkers(editor);
       const json = editor.getJSON();
       const text = editor.getText();
       setPlainText(text);

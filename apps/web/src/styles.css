@@ -3397,15 +3397,29 @@ html.rm * {
 }
 
 .notes-editor-content [data-type="taskItem"] {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
 }
 
 .notes-editor-content [data-type="taskItem"] > label {
-  display: inline-flex;
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
   align-items: center;
-  padding-top: 5px;
+  justify-content: center;
+  padding-top: 0.45em;
+}
+
+.notes-editor-content [data-type="taskItem"] > div {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.notes-editor-content [data-type="taskItem"] > div > p:first-child {
+  margin-top: 0.45em;
 }
 
 .notes-editor-content [data-type="taskItem"] input[type="checkbox"] {

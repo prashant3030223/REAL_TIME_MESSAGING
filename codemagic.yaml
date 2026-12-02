@@ -12,6 +12,7 @@ workflows:
     scripts:
       - name: Install dependencies and build the web bundle
         script: |
+          set -euo pipefail
           npm ci
           npm run typecheck
           npm test
@@ -44,6 +45,7 @@ workflows:
     scripts:
       - name: Install dependencies and build the web bundle
         script: |
+          set -euo pipefail
           npm ci
           npm run typecheck
           npm test

@@ -36,6 +36,41 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+function decodeApplicationServerKey(value) {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(
+    Math.ceil(value.length / 4) * 4,
+    "="
+  );
+  const decoded = atob(padded);
+  return Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+}
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    let subscription = event.newSubscription;
+    if (!subscription) {
+      const keyResponse = await fetch("/api/push/public-key", { credentials: "same-origin" });
+      if (!keyResponse.ok) throw new Error("The Web Push server key could not be refreshed.");
+      const { publicKey } = await keyResponse.json();
+      if (typeof publicKey !== "string") throw new Error("The Web Push server key is missing.");
+      subscription = await self.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeApplicationServerKey(publicKey),
+      });
+    }
+
+    const response = await fetch("/api/push/subscribe", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(subscription.toJSON()),
+    });
+    if (!response.ok) throw new Error("The refreshed Web Push subscription could not be saved.");
+  })().catch((error) => {
+    console.error("Could not renew the ConnectSphere push subscription:", error);
+  }));
+});
+
 // Fetch Event - Stale-while-revalidate for static files, Network-first for API
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
@@ -123,24 +158,23 @@ self.addEventListener("push", (event) => {
     return;
   }
 
+  const isCall = data.type === "call";
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
-      if (clientList.some((client) => client.visibilityState === "visible")) return;
-
-      const isCall = data.type === "call";
-      return self.registration.showNotification(data.title || "ConnectSphere", {
-        body: data.body || "New activity incoming.",
-        icon: data.icon || "/icon.svg",
-        badge: "/icon.svg",
-        vibrate: isCall ? [250, 120, 250, 120, 500] : [100, 50, 100],
-        requireInteraction: isCall,
-        tag: data.tag || (isCall ? `call-${data.callId || "incoming"}` : undefined),
-        renotify: isCall,
-        data: {
-          ...data,
-          url: data.url || "/",
-        },
-      });
+    self.registration.showNotification(data.title || "ConnectSphere", {
+      body: data.body || "New activity incoming.",
+      icon: data.icon || "/icon-192.png",
+      badge: "/icon-192.png",
+      vibrate: isCall ? [250, 120, 250, 120, 500] : [100, 50, 100],
+      requireInteraction: isCall,
+      tag: data.tag || (isCall ? `call-${data.callId || "incoming"}` : undefined),
+      renotify: isCall,
+      actions: isCall
+        ? [{ action: "accept", title: "Accept" }, { action: "decline", title: "Decline" }]
+        : [],
+      data: {
+        ...data,
+        url: data.url || "/",
+      },
     })
   );
 });
@@ -152,7 +186,13 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clientList) => {
       const requestedUrl = new URL(notificationData.url || "/", self.location.origin);
-      const targetUrl = requestedUrl.origin === self.location.origin
+        if (event.action === "accept" || event.action === "decline") {
+          requestedUrl.searchParams.set("pushAction", event.action);
+          if (typeof notificationData.callId === "string") {
+            requestedUrl.searchParams.set("callId", notificationData.callId);
+          }
+        }
+        const targetUrl = requestedUrl.origin === self.location.origin
         ? requestedUrl.href
         : self.location.origin + "/";
       for (const client of clientList) {
@@ -160,7 +200,11 @@ self.addEventListener("notificationclick", (event) => {
           if (client.url !== targetUrl && "navigate" in client) {
             await client.navigate(targetUrl);
           }
-          client.postMessage({ type: "push-notification-click", payload: notificationData });
+            client.postMessage({
+              type: "push-notification-click",
+              payload: notificationData,
+              action: event.action || "open",
+            });
           return client.focus();
         }
       }

@@ -4,7 +4,6 @@ import { Keyboard, KeyboardResize } from "@capacitor/keyboard";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { realtime } from "./realtime.js";
-import { initializeOneSignal } from "./oneSignal.js";
 
 export type AppPlatform = "android" | "ios" | "web";
 
@@ -31,12 +30,6 @@ export async function initializeNativePlatform(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
 
   document.documentElement.dataset.platform = getAppPlatform();
-  try {
-    await initializeOneSignal();
-  } catch (error) {
-    console.error("Could not initialize OneSignal push notifications:", error);
-  }
-
   const nativeSetup = [
     StatusBar.setStyle({ style: Style.Light }),
     StatusBar.setOverlaysWebView({ overlay: false }),

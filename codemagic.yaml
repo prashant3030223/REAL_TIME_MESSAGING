@@ -15,13 +15,6 @@ workflows:
         script: |
           set -euo pipefail
           npm ci
-          if [ -n "${VITE_ONESIGNAL_APP_ID:-}" ]; then
-            if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-              echo "GOOGLE_SERVICES_JSON_BASE64 is required when OneSignal is enabled for Android."
-              exit 1
-            fi
-            node -e 'const fs = require("node:fs"); const data = Buffer.from(process.env.GOOGLE_SERVICES_JSON_BASE64, "base64"); JSON.parse(data.toString("utf8")); fs.writeFileSync("android/app/google-services.json", data);'
-          fi
           npm run typecheck
           npm test
           NODE_OPTIONS=--experimental-strip-types npm run build:mobile

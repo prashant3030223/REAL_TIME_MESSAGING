@@ -130,7 +130,7 @@ export async function enableBrowserPush(): Promise<void> {
   }
 
   try {
-    const response = await fetch("/api/push/subscriptions", {
+    const response = await fetch("/api/push/subscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(subscription.toJSON()),
@@ -152,8 +152,8 @@ export async function disableBrowserPush(): Promise<void> {
   const subscription = await registration.pushManager.getSubscription();
   if (!subscription) return;
 
-  const response = await fetch("/api/push/subscriptions", {
-    method: "DELETE",
+  const response = await fetch("/api/push/unsubscribe", {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ endpoint: subscription.endpoint }),
   });

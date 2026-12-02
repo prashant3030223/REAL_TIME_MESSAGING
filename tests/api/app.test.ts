@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -910,6 +910,59 @@ test("shared contacts are validated and included in message history", async () =
   });
 });
 
+test("message history uses 30-item cursor pages without duplicate messages", async () => {
+  await withServer(undefined, async (baseUrl) => {
+    const conversationResponse = await fetch(`${baseUrl}/api/conversations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Cursor pagination",
+        type: "direct",
+        peerUserId: "00000000-0000-4000-8000-000000000022",
+      }),
+    });
+    const { conversation } = await conversationResponse.json() as { conversation: { id: string } };
+    const expectedIds = new Set<string>();
+
+    for (let index = 0; index < 32; index += 1) {
+      const id = randomUUID();
+      expectedIds.add(id);
+      const response = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, text: `Message ${index}` }),
+      });
+      assert.equal(response.status, 201);
+    }
+
+    const firstResponse = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`);
+    const firstPage = await firstResponse.json() as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+    };
+    assert.equal(firstPage.messages.length, 30);
+    assert.equal(firstPage.hasMore, true);
+    assert.ok(firstPage.nextCursor);
+
+    const secondResponse = await fetch(
+      `${baseUrl}/api/conversations/${conversation.id}/messages?cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+    );
+    const secondPage = await secondResponse.json() as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+    };
+    assert.equal(secondPage.messages.length, 2);
+    assert.equal(secondPage.hasMore, false);
+    assert.equal(secondPage.nextCursor, null);
+    assert.equal(
+      new Set([...firstPage.messages, ...secondPage.messages].map((message) => message.id)).size,
+      expectedIds.size,
+    );
+  });
+});
+
 test("forwarded-message metadata is preserved and validated", async () => {
   await withServer(undefined, async (baseUrl) => {
     const conversationResponse = await fetch(`${baseUrl}/api/conversations`, {
@@ -999,8 +1052,17 @@ test("core-contact auto-read sends a live read receipt", async () => {
       if (sql.includes("SELECT display_name, avatar FROM app_users")) {
         return { rows: [{ display_name: "Sender", avatar: null }] };
       }
-      if (sql.includes("SELECT m.user_id, u.display_name, u.email")) {
-        return { rows: [{ user_id: botId, display_name: "Sphere AI", email: "ai@connectsphere.io" }] };
+      if (sql.includes("SELECT m.user_id, u.display_name, u.username, u.email")) {
+        return {
+          rows: [{
+            user_id: botId,
+            display_name: "Sphere AI",
+            username: "sphere-ai",
+            email: "ai@connectsphere.io",
+            is_locked: false,
+            is_muted: false,
+          }],
+        };
       }
       if (sql.includes("UPDATE app_message_receipts")) return { rows: [{ id: messageId }] };
       if (sql.includes("UPDATE app_messages message")) return { rows: [{ id: messageId }] };

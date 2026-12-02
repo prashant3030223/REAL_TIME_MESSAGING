@@ -23,6 +23,7 @@ import {
 } from "./objectStorage.js";
 import type { R2AttachmentStorage } from "./objectStorage.js";
 import type { PushNotificationPayload } from "./push.js";
+import type { RedisPresenceStore } from "./presence.js";
 
 export type RealtimeClient = {
   id: string;
@@ -35,6 +36,7 @@ export type RealtimeClient = {
   phone?: string;
   sessionToken?: string;
   currentRoom?: string;
+  focusedConversationId?: string;
   subscribedConversationIds: Set<string>;
 };
 
@@ -57,6 +59,7 @@ export function createRealtimeGateway(
   notifyPushToUser?: (userId: string, payload: PushNotificationPayload) => Promise<void>,
   corsOrigin?: string,
   trustProxy?: boolean | number | string,
+  presenceStore?: RedisPresenceStore,
 ) {
   const attachmentStorage = providedAttachmentStorage ?? createR2AttachmentStorage();
   const sessionByRequest = new WeakMap<object, Promise<string | null>>();
@@ -106,6 +109,41 @@ export function createRealtimeGateway(
     },
   });
   const clients = new Map<string, RealtimeClient>();
+  async function persistClientPresence(client: RealtimeClient): Promise<void> {
+    if (!presenceStore || !client.userId) return;
+    try {
+      await presenceStore.updateClient(
+        client.userId,
+        client.id,
+        client.focusedConversationId ?? null,
+      );
+    } catch (error) {
+      logger.error({
+        clientId: client.id,
+        userId: client.userId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      }, "Could not update Redis realtime presence");
+    }
+  }
+
+  async function isUserFocused(userId: string, conversationId: string): Promise<boolean> {
+    if (presenceStore) {
+      try {
+        return await presenceStore.isUserFocused(userId, conversationId);
+      } catch (error) {
+        logger.error({
+          userId,
+          conversationId,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        }, "Could not read Redis realtime presence");
+      }
+    }
+    return [...clients.values()].some((client) =>
+      client.userId === userId &&
+      client.focusedConversationId === conversationId &&
+      client.ws.readyState === WebSocket.OPEN
+    );
+  }
   const callParticipants = new Map<string, Set<string>>();
   const pendingCallParticipants = new Map<string, Set<string>>();
   const callReconnectTimers = new Map<string, Map<string, NodeJS.Timeout>>();
@@ -867,11 +905,11 @@ export function createRealtimeGateway(
           if (recipient.is_muted) continue;
           void notifyPushToUser(recipient.user_id, {
             type: "message",
-            title: recipient.is_locked ? "Locked chat" : recipient.conversation_name || message.senderName || "New message",
-            body: recipient.is_locked ? "New message in a locked chat" : message.text.slice(0, 240),
+            title: recipient.is_locked ? "New message" : recipient.conversation_name || message.senderName || "New message",
+            body: recipient.is_locked ? "New message" : message.text.slice(0, 240),
             url: `/?conversation=${encodeURIComponent(message.conversationId)}`,
             conversationId: message.conversationId,
-            tag: `msg-${message.conversationId}`,
+            tag: message.conversationId,
           }).catch((error: unknown) => {
             logger.warn({
               userId: recipient.user_id,
@@ -1002,6 +1040,7 @@ export function createRealtimeGateway(
           if (user.avatar !== null) client.avatar = user.avatar;
           if (user.phone !== null) client.phone = user.phone;
         }
+        await persistClientPresence(client);
         for (const invite of pendingCallInvites.values()) {
           if (invite.recipientUserId === userId && client.ws.readyState === WebSocket.OPEN) {
             client.ws.send(invite.serializedMessage);
@@ -1063,7 +1102,34 @@ export function createRealtimeGateway(
               client.phone = msg.payload?.phone;
             }
             logger.info({ clientId, userId: client.userId, phone: client.phone }, "Client identified");
+            await persistClientPresence(client);
             broadcastPresence();
+            break;
+          }
+
+          case "chat:focus": {
+            const conversationId = typeof msg.payload?.conversationId === "string"
+              ? msg.payload.conversationId
+              : "";
+            if (
+              !client.userId ||
+              !/^[0-9a-f-]{36}$/i.test(conversationId)
+            ) break;
+            if (database && msg.payload?.focused === true) {
+              const membership = await database.query(
+                `SELECT 1
+                 FROM app_conversation_members
+                 WHERE conversation_id = $1 AND user_id = $2`,
+                [conversationId, client.userId],
+              );
+              if (membership.rows.length === 0) break;
+            } else if (
+              !database &&
+              msg.payload?.focused === true &&
+              !client.subscribedConversationIds.has(conversationId)
+            ) break;
+            client.focusedConversationId = msg.payload.focused === true ? conversationId : undefined;
+            await persistClientPresence(client);
             break;
           }
 
@@ -2658,6 +2724,15 @@ export function createRealtimeGateway(
 
     ws.on("close", () => {
       const wasTracked = clients.delete(clientId);
+      if (client.userId && presenceStore) {
+        void presenceStore.removeClient(client.userId, clientId).catch((error: unknown) => {
+          logger.error({
+            clientId,
+            userId: client.userId,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          }, "Could not remove Redis realtime presence");
+        });
+      }
       if (wasTracked) markUserOfflineIfDisconnected(client.userId);
       if (client.userId) {
         const stillOnline = Array.from(clients.values()).some((connected) =>
@@ -2747,6 +2822,7 @@ export function createRealtimeGateway(
         continue;
       }
       client.isAlive = false;
+      void persistClientPresence(client);
       try {
         client.ws.ping();
       } catch {
@@ -2784,5 +2860,6 @@ export function createRealtimeGateway(
     broadcastMessageDeleted,
     broadcastMessageReaction,
     broadcastDocumentAnnotation,
+    isUserFocused,
   };
 }

@@ -5,27 +5,23 @@ const configSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   DATABASE_URL: z.string().trim().min(1).optional(),
+  REDIS_URL: z.string().trim().url().optional(),
   DATABASE_SSL: z.preprocess((val) => typeof val === "string" ? val.toLowerCase() : val, z.enum(["true", "false", "1", "0"])).optional(),
   DATABASE_MAX_CONNECTIONS: z.coerce.number().int().min(1).max(100).optional(),
   CORS_ORIGIN: z.string().trim().min(1).optional(),
   TRUST_PROXY: z.string().trim().min(1).optional(),
   STATIC_DIR: z.string().trim().min(1).optional(),
+  VAPID_PUBLIC: z.string().trim().min(1).optional(),
+  VAPID_PRIVATE: z.string().trim().min(1).optional(),
   VAPID_PUBLIC_KEY: z.string().trim().min(1).optional(),
   VAPID_PRIVATE_KEY: z.string().trim().min(1).optional(),
   VAPID_SUBJECT: z.string().trim().min(1).optional(),
-  ONESIGNAL_APP_ID: z.string().uuid().optional(),
-  ONESIGNAL_REST_API_KEY: z.string().trim().min(1).optional(),
 }).refine(
-  (value) => Boolean(value.VAPID_PUBLIC_KEY) === Boolean(value.VAPID_PRIVATE_KEY),
+  (value) => Boolean(value.VAPID_PUBLIC ?? value.VAPID_PUBLIC_KEY) ===
+    Boolean(value.VAPID_PRIVATE ?? value.VAPID_PRIVATE_KEY),
   {
-    message: "VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured together.",
-    path: ["VAPID_PRIVATE_KEY"],
-  },
-).refine(
-  (value) => Boolean(value.ONESIGNAL_APP_ID) === Boolean(value.ONESIGNAL_REST_API_KEY),
-  {
-    message: "ONESIGNAL_APP_ID and ONESIGNAL_REST_API_KEY must be configured together.",
-    path: ["ONESIGNAL_REST_API_KEY"],
+    message: "VAPID_PUBLIC and VAPID_PRIVATE must be configured together.",
+    path: ["VAPID_PRIVATE"],
   },
 );
 
@@ -34,6 +30,7 @@ export type AppConfig = {
   port: number;
   logLevel: "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent";
   databaseUrl?: string;
+  redisUrl?: string;
   databaseSsl?: boolean;
   databaseMaxConnections?: number;
   corsOrigin?: string;
@@ -42,8 +39,6 @@ export type AppConfig = {
   webPushPublicKey?: string;
   webPushPrivateKey?: string;
   webPushSubject?: string;
-  oneSignalAppId?: string;
-  oneSignalRestApiKey?: string;
 };
 
 export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {
@@ -64,17 +59,20 @@ export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {
     PORT,
     LOG_LEVEL,
     DATABASE_URL,
+    REDIS_URL,
     DATABASE_SSL,
     DATABASE_MAX_CONNECTIONS,
     CORS_ORIGIN,
     TRUST_PROXY,
     STATIC_DIR,
+    VAPID_PUBLIC,
+    VAPID_PRIVATE,
     VAPID_PUBLIC_KEY,
     VAPID_PRIVATE_KEY,
     VAPID_SUBJECT,
-    ONESIGNAL_APP_ID,
-    ONESIGNAL_REST_API_KEY,
   } = parsed.data;
+  const vapidPublic = VAPID_PUBLIC ?? VAPID_PUBLIC_KEY;
+  const vapidPrivate = VAPID_PRIVATE ?? VAPID_PRIVATE_KEY;
 
   const trustProxyParsed =
     TRUST_PROXY !== undefined
@@ -99,15 +97,14 @@ export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {
     port: PORT,
     logLevel: LOG_LEVEL,
     ...(DATABASE_URL !== undefined ? { databaseUrl: DATABASE_URL } : {}),
+    ...(REDIS_URL !== undefined ? { redisUrl: REDIS_URL } : {}),
     ...(sslParsed !== undefined ? { databaseSsl: sslParsed } : {}),
     ...(DATABASE_MAX_CONNECTIONS !== undefined ? { databaseMaxConnections: DATABASE_MAX_CONNECTIONS } : {}),
     ...(CORS_ORIGIN !== undefined ? { corsOrigin: CORS_ORIGIN } : {}),
     ...(trustProxyParsed !== undefined ? { trustProxy: trustProxyParsed } : {}),
     ...(STATIC_DIR !== undefined ? { staticDir: STATIC_DIR } : {}),
-    ...(VAPID_PUBLIC_KEY !== undefined ? { webPushPublicKey: VAPID_PUBLIC_KEY } : {}),
-    ...(VAPID_PRIVATE_KEY !== undefined ? { webPushPrivateKey: VAPID_PRIVATE_KEY } : {}),
+    ...(vapidPublic !== undefined ? { webPushPublicKey: vapidPublic } : {}),
+    ...(vapidPrivate !== undefined ? { webPushPrivateKey: vapidPrivate } : {}),
     ...(VAPID_SUBJECT !== undefined ? { webPushSubject: VAPID_SUBJECT } : {}),
-    ...(ONESIGNAL_APP_ID !== undefined ? { oneSignalAppId: ONESIGNAL_APP_ID } : {}),
-    ...(ONESIGNAL_REST_API_KEY !== undefined ? { oneSignalRestApiKey: ONESIGNAL_REST_API_KEY } : {}),
   };
 }

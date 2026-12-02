@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Virtuoso } from "react-virtuoso";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { ChevronDown, Clock3, Copy, Download, Eye, MessageCircle, Phone, PhoneOff, Plus, Send, SkipForward, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
@@ -15,6 +17,7 @@ import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./componen
 import { CallModal } from "./components/CallModal.js";
 import { QrModal } from "./components/QrModal.js";
 import { PushNotificationSettings } from "./components/BrowserPushSettings.js";
+import { getBrowserPushStatus } from "./services/pushNotifications.js";
 import { StoryEditor } from "./components/StoryEditor.js";
 import WorkspaceNotesEditor, {
   hasVisibleNotes,
@@ -51,7 +54,6 @@ import {
 import { createCompressedProfileAvatar } from "./services/avatarImage.js";
 import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
-import { syncOneSignalIdentity } from "./services/oneSignal.js";
 import { isRemoteReaction } from "./services/reactions.js";
 import { updateConversationForIncomingMessage } from "./services/conversationMessages.js";
 import { findLocalConversation } from "./services/chatIdentity.js";
@@ -105,6 +107,33 @@ export interface ChatMessage {
   isEdited?: boolean;
   isDeleted?: boolean;
 }
+
+type MessageHistoryPage = {
+  messages?: Array<{
+    id?: string;
+    senderId?: string;
+    text?: string;
+    timestamp?: string;
+    status?: "pending" | "sent" | "delivered" | "read" | "scheduled";
+    scheduledFor?: string;
+    replyTo?: string | { text?: string };
+    image?: string;
+    doc?: ChatMessage["doc"];
+    audioUrl?: string;
+    audioDuration?: string;
+    voiceNote?: { audioUrl?: string; durationSec?: number };
+    pollData?: PollDataItem;
+    poll?: { question?: string; options?: PollOptionItem[]; multipleAnswers?: boolean };
+    reactions?: Record<string, string[]>;
+    linkPreviewDisabled?: boolean;
+    isEdited?: boolean;
+    isDeleted?: boolean;
+    expiresAt?: string;
+    attachments?: Array<{ type?: string; name?: string; size?: string; sizeBytes?: number; url?: string }>;
+  }>;
+  hasMore?: boolean;
+  nextCursor?: string | null;
+};
 
 type DocumentViewerTarget = {
   conversationId: string;
@@ -227,6 +256,48 @@ function isChatMuted(chat: ChatItem): boolean {
     (!chat.muteUntil || Date.parse(chat.muteUntil) > Date.now())
   );
 }
+
+const ConversationListRow = React.memo(function ConversationListRow({
+  chat,
+  selected,
+  online,
+  typing,
+  onSelect,
+}: {
+  chat: ChatItem;
+  selected: boolean;
+  online: boolean;
+  typing: boolean;
+  onSelect: (chat: ChatItem) => void;
+}) {
+  return (
+    <button
+      className={`row ${selected ? "on" : ""}`}
+      onClick={() => onSelect(chat)}
+    >
+      <div className="av" style={{ background: chat.avatar ? "transparent" : chat.c }}>
+        {chat.avatar ? <img className="nav-profile-photo" src={getSafeAvatar(chat.avatar, chat.n)} alt="" /> : chat.i}
+        {online ? <span className="dot" /> : null}
+      </div>
+      <div className="rb">
+        <div className="rt">
+          <b className={`rn ${chat.u ? "bold" : ""}`}>{chat.nick || chat.n}</b>
+          <small>{chat.t}</small>
+        </div>
+        <div className={`sub ${chat.type !== "locked" && chat.u ? "bold" : ""}`}>
+          {chat.type === "locked" && "🔒 "}
+          <span className={`ell ${chat.type !== "locked" && typing ? "typing-preview" : ""}`}>
+            {chat.type === "locked" ? "Locked chat" : chat.blocked ? "Blocked" : typing ? "typing…" : chat.last}
+          </span>
+        </div>
+      </div>
+      {chat.mute && <span className="mu" aria-label="Muted">🔕</span>}
+      {chat.type !== "locked" && chat.u > 0 && !isChatMuted(chat) && (
+        <span className="unread">{chat.u}</span>
+      )}
+    </button>
+  );
+});
 
 const DEFAULT_GROUP_PERMISSIONS: GroupPermissions = {
   sendMessages: "everyone",
@@ -524,6 +595,66 @@ function normalizePollData(value: unknown): PollDataItem | undefined {
   };
 }
 
+function mapHistoryMessage(
+  message: NonNullable<MessageHistoryPage["messages"]>[number],
+  currentUserId: string,
+): ChatMessage | null {
+  if (typeof message.id !== "string" || message.status === "scheduled") return null;
+  const timestamp = message.timestamp ? new Date(message.timestamp) : new Date();
+  const attachment = message.attachments?.[0];
+  const replyTo = typeof message.replyTo === "string"
+    ? message.replyTo
+    : message.replyTo?.text ?? null;
+  const reactions = Object.fromEntries(
+    Object.entries(message.reactions ?? {}).flatMap(([emoji, userIds]) =>
+      userIds
+        .filter((userId): userId is string => typeof userId === "string")
+        .map((userId) => [userId === currentUserId ? "me" : userId, emoji])
+    )
+  );
+  const status: ChatMessage["status"] = message.status === "delivered" || message.status === "read"
+    ? message.status
+    : message.status === "pending"
+      ? "queued"
+      : "sent";
+  const pollData = normalizePollData(message.pollData ?? message.poll);
+  return {
+    id: message.id,
+    type: pollData ? "poll" : message.senderId === currentUserId ? "me" : "in",
+    text: message.text ?? "",
+    time: Number.isNaN(timestamp.getTime())
+      ? getNow()
+      : `${String(timestamp.getHours()).padStart(2, "0")}:${String(timestamp.getMinutes()).padStart(2, "0")}`,
+    ...(message.timestamp && !Number.isNaN(timestamp.getTime())
+      ? { createdAt: timestamp.toISOString() }
+      : {}),
+    status,
+    replyTo,
+    image: message.image || (attachment?.type === "image" ? attachment.url : undefined),
+    imageName: attachment?.type === "image" ? attachment.name : undefined,
+    doc: message.doc || (attachment?.type === "file" && attachment.url
+      ? {
+          name: attachment.name || "File",
+          size: attachment.size || (
+            typeof attachment.sizeBytes === "number" ? formatFileSize(attachment.sizeBytes) : ""
+          ),
+          dataUrl: attachment.url,
+        }
+      : undefined),
+    audioUrl: message.audioUrl || message.voiceNote?.audioUrl,
+    audioName: attachment?.type === "audio" ? attachment.name : undefined,
+    audioDuration: message.audioDuration || (
+      message.voiceNote?.durationSec !== undefined ? `${message.voiceNote.durationSec}s` : undefined
+    ),
+    pollData,
+    linkPreviewDisabled: message.linkPreviewDisabled,
+    ...(Object.keys(reactions).length > 0 ? { reactions } : {}),
+    isEdited: message.isEdited,
+    isDeleted: message.isDeleted,
+    expiresAt: message.expiresAt ? Date.parse(message.expiresAt) : undefined,
+  };
+}
+
 function setStored<T>(key: string, val: T): void {
   try {
     localStorage.setItem(key, JSON.stringify(val));
@@ -633,6 +764,7 @@ function readActiveCallSession(): StoredActiveCallSession | null {
 }
 
 export function App() {
+  const queryClient = useQueryClient();
   // Navigation & View
   const [activeTab, setActiveTab] = useState<TabType>(() => storage.getActiveTab());
   useEffect(() => {
@@ -1315,6 +1447,13 @@ export function App() {
   );
   const [isConversationListLoading, setIsConversationListLoading] = useState(true);
   const [loadingMessagesConversationId, setLoadingMessagesConversationId] = useState<string | null>(null);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [showOlderMessagesSkeleton, setShowOlderMessagesSkeleton] = useState(false);
+  const [firstMessageItemIndex, setFirstMessageItemIndex] = useState(1_000_000);
+  const messageHistoryCursorsRef = useRef(new Map<string, string | null>());
+  const messageHistoryInitializedConversationRef = useRef<string | null>(null);
+  const olderMessagesLoadingRef = useRef(new Set<string>());
+  const olderMessagesSentinelRef = useRef<HTMLDivElement | null>(null);
   const [unlockedChatId, setUnlockedChatId] = useState<number | null>(null);
   const [appPinVerifiedUntil, setAppPinVerifiedUntil] = useState(0);
   useEffect(() => {
@@ -1328,6 +1467,33 @@ export function App() {
 
   const [currentChatId, setCurrentChatId] = useState<number>(1);
   const currentChat: ChatItem = (chats.length > 0 && (chats.find((c) => c.id === currentChatId) || chats[0])) || EMPTY_CHAT;
+  useEffect(() => {
+    if (isConversationListLoading) return;
+    const url = new URL(window.location.href);
+    const conversationId = url.searchParams.get("conversation");
+    if (conversationId) {
+      const target = chats.find((chat) => chat.conversationId === conversationId);
+      if (!target) return;
+      setActiveTab("chats");
+      setCurrentChatId(target.id);
+      setMobileChatOpen(true);
+      url.searchParams.delete("conversation");
+    } else {
+      const requestedTab = url.searchParams.get("tab");
+      if (
+        requestedTab === "chats" || requestedTab === "calls" ||
+        requestedTab === "people" || requestedTab === "spaces" ||
+        requestedTab === "workspace" || requestedTab === "games" ||
+        requestedTab === "settings"
+      ) {
+        setActiveTab(requestedTab);
+        url.searchParams.delete("tab");
+      } else {
+        return;
+      }
+    }
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [chats, isConversationListLoading]);
   const messageDateDividers = useMemo(() => {
     let previousDateDivider = "";
     return currentChat.msgs.map((message) => {
@@ -2231,11 +2397,23 @@ export function App() {
   }, [showToast]);
 
   useEffect(() => {
-    if (isAuthChecking || (isLoggedIn && !currentUserId)) return;
-    void syncOneSignalIdentity(isLoggedIn ? currentUserId : null).catch((error: unknown) => {
-      console.error("Could not sync the signed-in user with OneSignal:", error);
+    if (isAuthChecking || !isLoggedIn || !currentUserId) return;
+    const promptKey = `cs_push_prompted:${currentUserId}`;
+    if (localStorage.getItem(promptKey)) return;
+    void getBrowserPushStatus().then((status) => {
+      if (!status.supported || status.subscribed) return;
+      localStorage.setItem(promptKey, "1");
+      showToast(
+        status.permission === "denied"
+          ? "Notifications are blocked. Allow them in your browser or device settings."
+          : status.requiresHomeScreenInstall
+            ? "Add ConnectSphere to your Home Screen to enable push notifications."
+            : "Enable notifications in Settings to get message and call alerts when away.",
+      );
+    }).catch((error: unknown) => {
+      console.error("Could not check push notification availability:", error);
     });
-  }, [currentUserId, isAuthChecking, isLoggedIn]);
+  }, [currentUserId, isAuthChecking, isLoggedIn, showToast]);
 
   const verifiedAppPinUserIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3229,6 +3407,11 @@ export function App() {
   // Messages Container Ref for auto-scroll
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
+  const [messagesScrollParent, setMessagesScrollParent] = useState<HTMLDivElement | null>(null);
+  const setMessagesScrollElement = useCallback((element: HTMLDivElement | null) => {
+    messagesScrollRef.current = element;
+    setMessagesScrollParent(element);
+  }, []);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const previousMessageScrollTargetRef = useRef<{
     chatId: number;
@@ -3550,39 +3733,32 @@ export function App() {
     ) return;
 
     let cancelled = false;
-    setLoadingMessagesConversationId(conversationId);
-    void fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`)
-      .then(async (response) => {
+    const firstPageKey = ["conversation-messages", conversationId, "latest"] as const;
+    if (!queryClient.getQueryData<MessageHistoryPage>(firstPageKey)) {
+      setLoadingMessagesConversationId(conversationId);
+    }
+    if (messageHistoryInitializedConversationRef.current !== conversationId) {
+      messageHistoryInitializedConversationRef.current = conversationId;
+      setFirstMessageItemIndex(1_000_000);
+      setHasOlderMessages(false);
+    }
+    void queryClient.fetchQuery({
+      queryKey: firstPageKey,
+      queryFn: async () => {
+        const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`);
         if (!response.ok) {
-          throw new Error(`Could not load messages to mark conversation ${conversationId} as read (${response.status}).`);
+          throw new Error(`Could not load messages for conversation ${conversationId} (${response.status}).`);
         }
-        return await response.json() as {
-          messages?: Array<{
-            id?: string;
-            senderId?: string;
-            text?: string;
-            timestamp?: string;
-            status?: "pending" | "sent" | "delivered" | "read" | "scheduled";
-            scheduledFor?: string;
-            replyTo?: string | { text?: string };
-            image?: string;
-            doc?: ChatMessage["doc"];
-            audioUrl?: string;
-            audioDuration?: string;
-            voiceNote?: { audioUrl?: string; durationSec?: number };
-            pollData?: PollDataItem;
-            poll?: { question?: string; options?: PollOptionItem[]; multipleAnswers?: boolean };
-            reactions?: Record<string, string[]>;
-            linkPreviewDisabled?: boolean;
-            isEdited?: boolean;
-            isDeleted?: boolean;
-            expiresAt?: string;
-            attachments?: Array<{ type?: string; name?: string; size?: string; sizeBytes?: number; url?: string }>;
-          }>;
-        };
-      })
+        return await response.json() as MessageHistoryPage;
+      },
+    })
       .then((result) => {
         if (cancelled || !Array.isArray(result.messages)) return;
+        if (!messageHistoryCursorsRef.current.has(conversationId)) {
+          const nextCursor = typeof result.nextCursor === "string" ? result.nextCursor : null;
+          messageHistoryCursorsRef.current.set(conversationId, nextCursor);
+        }
+        setHasOlderMessages(messageHistoryCursorsRef.current.get(conversationId) !== null);
         const activeSchedules = result.messages.flatMap((message): ScheduledMessageItem[] => {
           if (
             message.status !== "scheduled" ||
@@ -3608,64 +3784,8 @@ export function App() {
           ...activeSchedules,
         ]);
         const loadedMessages = result.messages
-          .filter((message): message is typeof message & { id: string } =>
-            typeof message.id === "string" && message.status !== "scheduled"
-          )
-          .map((message): ChatMessage => {
-            const timestamp = message.timestamp ? new Date(message.timestamp) : new Date();
-            const attachment = message.attachments?.[0];
-            const replyTo = typeof message.replyTo === "string"
-              ? message.replyTo
-              : message.replyTo?.text ?? null;
-            const reactions = Object.fromEntries(
-              Object.entries(message.reactions ?? {}).flatMap(([emoji, userIds]) =>
-                userIds
-                  .filter((userId): userId is string => typeof userId === "string")
-                  .map((userId) => [userId === currentUserId ? "me" : userId, emoji])
-              )
-            );
-            const status: ChatMessage["status"] = message.status === "delivered" || message.status === "read"
-              ? message.status
-              : message.status === "pending"
-                ? "queued"
-                : "sent";
-            const pollData = normalizePollData(message.pollData ?? message.poll);
-            return {
-              id: message.id,
-              type: pollData ? "poll" : message.senderId === currentUserId ? "me" : "in",
-              text: message.text ?? "",
-              time: Number.isNaN(timestamp.getTime())
-                ? getNow()
-                : `${String(timestamp.getHours()).padStart(2, "0")}:${String(timestamp.getMinutes()).padStart(2, "0")}`,
-              ...(message.timestamp && !Number.isNaN(timestamp.getTime())
-                ? { createdAt: timestamp.toISOString() }
-                : {}),
-              status,
-              replyTo,
-              image: message.image || (attachment?.type === "image" ? attachment.url : undefined),
-              imageName: attachment?.type === "image" ? attachment.name : undefined,
-              doc: message.doc || (attachment?.type === "file" && attachment.url
-                ? {
-                    name: attachment.name || "File",
-                    size: attachment.size || (
-                      typeof attachment.sizeBytes === "number" ? formatFileSize(attachment.sizeBytes) : ""
-                    ),
-                    dataUrl: attachment.url,
-                  }
-                : undefined),
-              audioUrl: message.audioUrl || message.voiceNote?.audioUrl,
-              audioName: attachment?.type === "audio" ? attachment.name : undefined,
-              audioDuration: message.audioDuration || (
-                message.voiceNote?.durationSec !== undefined ? `${message.voiceNote.durationSec}s` : undefined
-              ),
-              pollData,
-              linkPreviewDisabled: message.linkPreviewDisabled,
-              ...(Object.keys(reactions).length > 0 ? { reactions } : {}),
-              isEdited: message.isEdited,
-              isDeleted: message.isDeleted,
-              expiresAt: message.expiresAt ? Date.parse(message.expiresAt) : undefined,
-            };
-          });
+          .map((message) => mapHistoryMessage(message, currentUserId))
+          .filter((message): message is ChatMessage => message !== null);
         setChats((previous) => previous.map((chat) => {
           if (chat.conversationId !== conversationId) return chat;
           const localById = new Map(chat.msgs.map((message) => [message.id, message]));
@@ -3674,10 +3794,15 @@ export function App() {
             ...localById.get(message.id),
             ...message,
           }));
-          const pendingLocalMessages = chat.msgs.filter(
-            (message) => message.status === "queued" && !loadedIds.has(message.id)
+          const otherLocalMessages = chat.msgs.filter(
+            (message) => !loadedIds.has(message.id)
           );
-          return { ...chat, msgs: [...mergedMessages, ...pendingLocalMessages] };
+          return {
+            ...chat,
+            msgs: [...mergedMessages, ...otherLocalMessages].sort((left, right) =>
+              Date.parse(left.createdAt ?? "") - Date.parse(right.createdAt ?? "")
+            ),
+          };
         }));
         const incomingMessageIds = result.messages
           .filter((message) =>
@@ -3703,7 +3828,76 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, currentChat.id, currentChat.conversationId, currentChat.n, currentChat.nick, currentUserId, isChatPaneVisible, isCurrentChatRestricted, isLoggedIn, isOffline, mobileChatOpen, sendReadReceipts]);
+  }, [activeTab, currentChat.id, currentChat.conversationId, currentChat.n, currentChat.nick, currentUserId, isChatPaneVisible, isCurrentChatRestricted, isLoggedIn, isOffline, mobileChatOpen, queryClient, sendReadReceipts]);
+
+  const loadOlderMessages = useCallback(async () => {
+    const conversationId = currentChat.conversationId;
+    const cursor = conversationId ? messageHistoryCursorsRef.current.get(conversationId) : null;
+    if (
+      !conversationId ||
+      !cursor ||
+      !hasOlderMessages ||
+      olderMessagesLoadingRef.current.has(conversationId)
+    ) return;
+
+    olderMessagesLoadingRef.current.add(conversationId);
+    const skeletonTimer = window.setTimeout(() => setShowOlderMessagesSkeleton(true), 350);
+    try {
+      const page = await queryClient.fetchQuery({
+        queryKey: ["conversation-messages", conversationId, cursor],
+        queryFn: async () => {
+          const response = await fetch(
+            `/api/conversations/${encodeURIComponent(conversationId)}/messages?cursor=${encodeURIComponent(cursor)}`,
+          );
+          if (!response.ok) {
+            throw new Error(`Could not load earlier messages (${response.status}).`);
+          }
+          return await response.json() as MessageHistoryPage;
+        },
+      });
+      if (!Array.isArray(page.messages)) return;
+      const olderMessages = page.messages
+        .map((message) => mapHistoryMessage(message, currentUserId ?? ""))
+        .filter((message): message is ChatMessage => message !== null);
+      setChats((previous) => previous.map((chat) => {
+        if (chat.conversationId !== conversationId) return chat;
+        const merged = new Map(olderMessages.map((message) => [message.id, message]));
+        for (const message of chat.msgs) merged.set(message.id, message);
+        return {
+          ...chat,
+          msgs: [...merged.values()].sort((left, right) =>
+            Date.parse(left.createdAt ?? "") - Date.parse(right.createdAt ?? "")
+          ),
+        };
+      }));
+      if (olderMessages.length > 0) {
+        setFirstMessageItemIndex((current) => current - olderMessages.length);
+      }
+      const nextCursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
+      messageHistoryCursorsRef.current.set(conversationId, nextCursor);
+      setHasOlderMessages(page.hasMore === true && nextCursor !== null && nextCursor !== cursor);
+    } catch (error) {
+      console.error("Could not load earlier conversation messages:", error);
+    } finally {
+      window.clearTimeout(skeletonTimer);
+      setShowOlderMessagesSkeleton(false);
+      olderMessagesLoadingRef.current.delete(conversationId);
+    }
+  }, [currentChat.conversationId, currentUserId, hasOlderMessages, queryClient]);
+
+  useEffect(() => {
+    const sentinel = olderMessagesSentinelRef.current;
+    if (!sentinel || !messagesScrollParent || !hasOlderMessages) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadOlderMessages();
+    }, {
+      root: messagesScrollParent,
+      rootMargin: "600px 0px 0px 0px",
+    });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [firstMessageItemIndex, hasOlderMessages, loadOlderMessages, messagesScrollParent]);
+
   useEffect(() => {
     setIsTyping(typingConversationIds.has(String(currentChat.conversationId || currentChat.id)));
   }, [currentChat.id, currentChat.conversationId, typingConversationIds]);
@@ -3784,6 +3978,24 @@ export function App() {
     realtimeConversationSubscriptionsRef.current.forEach((leave) => leave());
     realtimeConversationSubscriptionsRef.current.clear();
   }, []);
+  useEffect(() => {
+    const conversationId = currentChat.conversationId;
+    if (
+      !isLoggedIn ||
+      !isChatPaneVisible ||
+      isCurrentChatRestricted ||
+      !conversationId
+    ) return;
+    realtime.send("chat:focus", { conversationId, focused: true }, conversationId, undefined, false);
+    return () => {
+      realtime.send("chat:focus", { conversationId, focused: false }, conversationId, undefined, false);
+    };
+  }, [
+    currentChat.conversationId,
+    isChatPaneVisible,
+    isCurrentChatRestricted,
+    isLoggedIn,
+  ]);
 
   // Realtime Subscriptions (Chat, Typing, Reactions, Calls, Presence, Stories, Workspace)
   useEffect(() => {
@@ -5466,7 +5678,7 @@ export function App() {
     }
   };
 
-  const handleSelectChat = (chat: ChatItem) => {
+  const handleSelectChat = useCallback((chat: ChatItem) => {
     if (chat.type === "locked") {
       setInfoOpen(false);
       setUnlockedChatId(null);
@@ -5483,7 +5695,7 @@ export function App() {
     setCurrentChatId(chat.id);
     setChats((prev) => prev.map((c) => (c.id === chat.id ? { ...c, u: 0 } : c)));
     setMobileChatOpen(true);
-  };
+  }, []);
 
   const handleChatLockPinDigit = (digit: string) => {
     if (!chatLockModal || chatLockVerifying || chatLockPin.length >= 4) return;
@@ -6827,6 +7039,23 @@ export function App() {
     });
     setIncomingCall(null);
   };
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const action = url.searchParams.get("pushAction");
+    const callId = url.searchParams.get("callId");
+    if (
+      (action !== "accept" && action !== "decline") ||
+      !callId ||
+      incomingCall?.callId !== callId
+    ) return;
+
+    if (action === "accept") handleAcceptIncomingCall();
+    else handleDeclineIncomingCall();
+    url.searchParams.delete("pushAction");
+    url.searchParams.delete("callId");
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [handleAcceptIncomingCall, handleDeclineIncomingCall, incomingCall?.callId]);
 
   const handleMessageIncomingCaller = () => {
     if (!incomingCall) return;
@@ -8598,38 +8827,24 @@ export function App() {
               ))}
             </div>
           ) : filteredChats.length > 0 ? (
-            filteredChats.map((c) => {
-              const isSelected = c.id === currentChat.id;
-              const isGroupOnline = c.type === "group" && getOnlineGroupMemberCount(c.members, onlineUsersSet) > 0;
-              return (
-                <button
-                  key={c.id}
-                  className={`row ${isSelected ? "on" : ""}`}
-                  onClick={() => handleSelectChat(c)}
-                >
-                  <div className="av" style={{ background: c.avatar ? "transparent" : c.c }}>
-                    {c.avatar ? <img className="nav-profile-photo" src={getSafeAvatar(c.avatar, c.n)} alt="" /> : c.i}
-                    {(c.type === "group" ? isGroupOnline : isContactOnline(c.n)) ? <span className="dot" /> : null}
-                  </div>
-                  <div className="rb">
-                    <div className="rt">
-                      <b className={`rn ${c.u ? "bold" : ""}`}>{c.nick || c.n}</b>
-                      <small>{c.t}</small>
-                    </div>
-                    <div className={`sub ${c.type !== "locked" && c.u ? "bold" : ""}`}>
-                      {c.type === "locked" && "🔒 "}
-                      <span className={`ell ${c.type !== "locked" && typingConversationIds.has(String(c.conversationId || c.id)) ? "typing-preview" : ""}`}>
-                        {c.type === "locked" ? "Locked chat" : c.blocked ? "Blocked" : typingConversationIds.has(String(c.conversationId || c.id)) ? "typing…" : c.last}
-                      </span>
-                    </div>
-                  </div>
-                  {c.mute && <span className="mu" aria-label="Muted">🔕</span>}
-                  {c.type !== "locked" && c.u > 0 && !isChatMuted(c) && (
-                    <span className="unread">{c.u}</span>
-                  )}
-                </button>
-              );
-            })
+            <Virtuoso
+              style={{ height: "100%", minHeight: 0 }}
+              data={filteredChats}
+              computeItemKey={(_, chat) => chat.id}
+              itemContent={(_, chat) => (
+                <ConversationListRow
+                  chat={chat}
+                  selected={chat.id === currentChat.id}
+                  online={
+                    chat.type === "group"
+                      ? getOnlineGroupMemberCount(chat.members, onlineUsersSet) > 0
+                      : isContactOnline(chat.n)
+                  }
+                  typing={typingConversationIds.has(String(chat.conversationId || chat.id))}
+                  onSelect={handleSelectChat}
+                />
+              )}
+            />
           ) : (
             <div className="chat-list-empty" role="status">
               <p>{emptyChatsMessage}</p>
@@ -8829,7 +9044,11 @@ export function App() {
         )}
 
         {/* Messages Feed */}
-        <div className="msgs" ref={messagesScrollRef} aria-live="polite">
+        <div
+          className="msgs"
+          ref={setMessagesScrollElement}
+          aria-live="polite"
+        >
           <div className="msgs-content" ref={messagesContentRef}>
             {isCurrentChatMessagesLoading && (
               <div className="message-skeleton-list" role="status" aria-label="Loading messages">
@@ -8849,7 +9068,24 @@ export function App() {
                 ))}
               </div>
             )}
-          {currentChat.msgs.map((m, idx) => {
+          {showOlderMessagesSkeleton && (
+            <div className="message-skeleton-row incoming" role="status" aria-label="Loading earlier messages">
+              <span className="message-skeleton-bubble">
+                <span className="message-skeleton-line message-skeleton-line-primary shimmer" />
+              </span>
+            </div>
+          )}
+          <div ref={olderMessagesSentinelRef} aria-hidden="true" style={{ height: 1 }} />
+          <Virtuoso
+            key={currentChat.conversationId || currentChat.id}
+            customScrollParent={messagesScrollParent ?? undefined}
+            data={currentChat.msgs}
+            computeItemKey={(index, message) => message.id || index}
+            firstItemIndex={firstMessageItemIndex}
+            initialTopMostItemIndex={Math.max(0, currentChat.msgs.length - 1)}
+            increaseViewportBy={{ top: 600, bottom: 400 }}
+            followOutput="auto"
+            itemContent={(idx, m) => {
             const isMe = m.type === "me";
             const dateDivider = messageDateDividers[idx];
             const isCallSummary = /^(?:voice|video) call ·/i.test(m.text.trim());
@@ -8862,7 +9098,7 @@ export function App() {
             const messagePreviews = m.linkPreviewDisabled ? [] : getLinkPreviews(m.text);
 
             return (
-              <React.Fragment key={m.id || idx}>
+              <React.Fragment>
                 {dateDivider && <div className="day">{dateDivider}</div>}
                 <div
                   className={`m ${isMe ? "me" : ""} ${m.status === "read" ? "read" : ""} ${isCallSummary ? "call-summary" : ""} ${activeMessageOptionsId === m.id ? "message-options-open" : ""}`}
@@ -9130,7 +9366,8 @@ export function App() {
                 </div>
               </React.Fragment>
             );
-          })}
+            }}
+          />
 
           {isTyping && (
             <div className="typing" role="status" aria-label={`${currentChat.nick || currentChat.n} is typing`}>

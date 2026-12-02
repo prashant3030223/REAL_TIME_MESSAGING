@@ -226,7 +226,7 @@ export function createApp({
   );
   app.use("/api/link-previews", createLinkPreviewsRouter(database, logger, linkPreviewFetcher));
   app.use("/api/calls", createCallsRouter(database, logger));
-  app.use("/api/connections", createConnectionsRouter(database, logger));
+  app.use("/api/connections", createConnectionsRouter(database, logger, notifyPushToUser));
   app.use("/api/workspaces", createWorkspacesRouter(database, logger, onWorkspaceMembersChanged));
   app.use("/api/stories", createStoriesRouter(database, logger, attachmentStorage));
   app.use("/api/push", createPushRouter(database, logger, pushDelivery));

@@ -29,24 +29,7 @@ test("rejects malformed configuration with field-level detail", () => {
   assert.throws(() => parseConfig({ PORT: "invalid" }), /PORT/);
   assert.throws(() => parseConfig({ NODE_ENV: "preview" }), /NODE_ENV/);
   assert.throws(() => parseConfig({ NODE_ENV: "production" }), /DATABASE_URL is required in production/);
-  assert.throws(() => parseConfig({ VAPID_PUBLIC_KEY: "public-only" }), /VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY/);
-  assert.throws(() => parseConfig({ ONESIGNAL_APP_ID: "not-an-app-id" }), /ONESIGNAL_APP_ID/);
-  assert.throws(() => parseConfig({
-    ONESIGNAL_APP_ID: "00000000-0000-4000-8000-000000000001",
-  }), /ONESIGNAL_APP_ID and ONESIGNAL_REST_API_KEY/);
-});
-
-test("parses OneSignal backend credentials", () => {
-  assert.deepEqual(parseConfig({
-    ONESIGNAL_APP_ID: "00000000-0000-4000-8000-000000000001",
-    ONESIGNAL_REST_API_KEY: "test-rest-api-key",
-  }), {
-    nodeEnv: "development",
-    port: 3001,
-    logLevel: "info",
-    oneSignalAppId: "00000000-0000-4000-8000-000000000001",
-    oneSignalRestApiKey: "test-rest-api-key",
-  });
+  assert.throws(() => parseConfig({ VAPID_PUBLIC: "public-only" }), /VAPID_PUBLIC and VAPID_PRIVATE/);
 });
 
 test("parses production and networking settings", () => {
@@ -62,8 +45,8 @@ test("parses production and networking settings", () => {
 
   test("parses the browser push configuration", () => {
     assert.deepEqual(parseConfig({
-      VAPID_PUBLIC_KEY: "public-key",
-      VAPID_PRIVATE_KEY: "private-key",
+      VAPID_PUBLIC: "public-key",
+      VAPID_PRIVATE: "private-key",
       VAPID_SUBJECT: "mailto:ops@connectsphere.io",
     }), {
       nodeEnv: "development",
@@ -72,6 +55,13 @@ test("parses production and networking settings", () => {
       webPushPublicKey: "public-key",
       webPushPrivateKey: "private-key",
       webPushSubject: "mailto:ops@connectsphere.io",
+    });
+
+    assert.deepEqual(parseConfig({ REDIS_URL: "redis://localhost:6379" }), {
+      nodeEnv: "development",
+      port: 3001,
+      logLevel: "info",
+      redisUrl: "redis://localhost:6379",
     });
   });
 

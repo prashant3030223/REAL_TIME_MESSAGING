@@ -30,8 +30,39 @@ import type { ScheduledMessagePayload } from "./scheduledMessages.js";
 import type { PushNotificationPayload } from "./push.js";
 
 const MAX_GROUP_AVATAR_LENGTH = 24 * 1024;
+const MESSAGE_PAGE_SIZE = 30;
 const GROUP_INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const GROUP_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MessageCursorSchema = z.object({
+  createdAt: z.string().refine((value) => Number.isFinite(Date.parse(value))),
+  id: z.string().uuid(),
+}).strict();
+
+type MessageCursor = z.infer<typeof MessageCursorSchema>;
+
+function decodeMessageCursor(value: unknown): MessageCursor | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || value.length > 512) {
+    throw new ApiError(400, "INVALID_MESSAGE_CURSOR", "The message cursor is invalid.");
+  }
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const cursor = MessageCursorSchema.safeParse(parsed);
+    if (!cursor.success) throw new Error("Invalid cursor payload.");
+    return cursor.data;
+  } catch {
+    throw new ApiError(400, "INVALID_MESSAGE_CURSOR", "The message cursor is invalid.");
+  }
+}
+
+function encodeMessageCursor(message: { id: string; createdAt: Date | string }): string {
+  return Buffer.from(JSON.stringify({
+    createdAt: message.createdAt instanceof Date
+      ? message.createdAt.toISOString()
+      : message.createdAt,
+    id: message.id,
+  })).toString("base64url");
+}
 
 const CreateConversationSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -2358,17 +2389,51 @@ export function createConversationsRouter(
 
   router.get("/:id/messages", async (request, response, next) => {
     const conversationId = request.params["id"] ?? "";
+    let cursor: MessageCursor | null;
+    try {
+      cursor = decodeMessageCursor(request.query["cursor"]);
+    } catch (error) {
+      next(error);
+      return;
+    }
     if (!database) {
-      const messages = (inMemoryMessages.get(conversationId) ?? []).map(({ metadata, ...message }) => ({
+      const allMessages = (inMemoryMessages.get(conversationId) ?? []).map(({ metadata, ...message }) => ({
         ...metadata,
         ...message,
         timestamp: typeof metadata["timestamp"] === "string" ? metadata["timestamp"] : message.createdAt,
       })).filter((message) => !message.expiresAt || Date.parse(message.expiresAt) > Date.now());
+      const orderedMessages = allMessages.sort((left, right) =>
+        Date.parse(right.timestamp) - Date.parse(left.timestamp) || right.id.localeCompare(left.id)
+      );
+      const eligibleMessages = orderedMessages.filter((message) =>
+        !cursor ||
+        Date.parse(message.timestamp) < Date.parse(cursor.createdAt) ||
+        (Date.parse(message.timestamp) === Date.parse(cursor.createdAt) && message.id < cursor.id)
+      );
+      const page = eligibleMessages.slice(0, MESSAGE_PAGE_SIZE);
+      const hasMore = eligibleMessages.length > MESSAGE_PAGE_SIZE;
+      const pinned = cursor
+        ? []
+        : orderedMessages.filter((message) =>
+            "isPinned" in message && message.isPinned === true
+          );
+      const pageIds = new Set(page.map((message) => message.id));
+      const messages = [...page, ...pinned.filter((message) => !pageIds.has(message.id))]
+        .sort((left, right) =>
+          Date.parse(left.timestamp) - Date.parse(right.timestamp) || left.id.localeCompare(right.id)
+        );
       const scheduledMessages = inMemoryScheduledMessages.get(conversationId) ?? [];
       response.status(200).json({
         messages: [...messages, ...scheduledMessages].sort(
           (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
         ),
+        hasMore,
+        nextCursor: hasMore && page.length > 0
+          ? encodeMessageCursor({
+              id: page.at(-1)!.id,
+              createdAt: page.at(-1)!.timestamp,
+            })
+          : null,
       });
       return;
     }
@@ -2376,30 +2441,35 @@ export function createConversationsRouter(
     try {
       const userId = await getUserId(request);
       await requireMembership(conversationId, userId, request);
-      const [result, scheduled] = await Promise.all([
-        database.query<MessageRow>(
-          `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
-                  u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
-                 m.status, m.metadata, m.created_at, m.expires_at
-           FROM app_messages m
-           JOIN app_users u ON u.id = m.sender_id
-           WHERE m.conversation_id = $1
-             AND (m.expires_at IS NULL OR m.expires_at > now())
-             AND (
-               m.id IN (
-                 SELECT recent.id
-                 FROM app_messages recent
-                 WHERE recent.conversation_id = $1
-                   AND (recent.expires_at IS NULL OR recent.expires_at > now())
-                 ORDER BY recent.created_at DESC
-                 LIMIT 100
-               )
-               OR m.metadata->>'isPinned' = 'true'
-             )
-           ORDER BY m.created_at DESC
-           `,
-          [conversationId],
-        ),
+      const cursorClause = cursor ? "AND (m.created_at, m.id) < ($2::timestamptz, $3::uuid)" : "";
+      const messageQuery = cursor
+        ? database.query<MessageRow>(
+            `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
+                    u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
+                    m.status, m.metadata, m.created_at::text AS created_at, m.expires_at
+             FROM app_messages m
+             JOIN app_users u ON u.id = m.sender_id
+             WHERE m.conversation_id = $1
+               AND (m.expires_at IS NULL OR m.expires_at > now())
+               ${cursorClause}
+             ORDER BY m.created_at DESC, m.id DESC
+             LIMIT $4`,
+            [conversationId, cursor.createdAt, cursor.id, MESSAGE_PAGE_SIZE + 1],
+          )
+        : database.query<MessageRow>(
+            `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
+                    u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
+                    m.status, m.metadata, m.created_at::text AS created_at, m.expires_at
+             FROM app_messages m
+             JOIN app_users u ON u.id = m.sender_id
+             WHERE m.conversation_id = $1
+               AND (m.expires_at IS NULL OR m.expires_at > now())
+             ORDER BY m.created_at DESC, m.id DESC
+             LIMIT $2`,
+            [conversationId, MESSAGE_PAGE_SIZE + 1],
+          );
+      const [result, scheduled, pinned] = await Promise.all([
+        messageQuery,
         database.query<ScheduledMessageRow>(
           `SELECT scheduled.id, scheduled.conversation_id, scheduled.sender_id,
                   sender.display_name AS sender_name, sender.avatar AS sender_avatar,
@@ -2414,12 +2484,43 @@ export function createConversationsRouter(
            LIMIT 100`,
           [conversationId, userId],
         ),
+        cursor
+          ? Promise.resolve({ rows: [] as MessageRow[] })
+          : database.query<MessageRow>(
+              `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
+                      u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
+                      m.status, m.metadata, m.created_at::text AS created_at, m.expires_at
+               FROM app_messages m
+               JOIN app_users u ON u.id = m.sender_id
+               WHERE m.conversation_id = $1
+                 AND (m.expires_at IS NULL OR m.expires_at > now())
+                 AND m.metadata->>'isPinned' = 'true'
+               ORDER BY m.created_at DESC, m.id DESC`,
+              [conversationId],
+            ),
       ]);
+      const hasMore = result.rows.length > MESSAGE_PAGE_SIZE;
+      const pageRows = result.rows.slice(0, MESSAGE_PAGE_SIZE);
+      const oldestPageRow = pageRows.at(-1);
+      const pageMessages = pageRows.slice().reverse().map(toMessage);
+      const pageIds = new Set(pageMessages.map((message) => message.id));
       const messages = [
-        ...result.rows.reverse().map(toMessage),
+        ...pageMessages,
+        ...pinned.rows
+          .map(toMessage)
+          .filter((message) => !pageIds.has(message.id)),
         ...scheduled.rows.map(toScheduledMessage),
       ].sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
-      response.status(200).json({ messages });
+      response.status(200).json({
+        messages,
+        hasMore,
+        nextCursor: hasMore && oldestPageRow
+          ? encodeMessageCursor({
+              id: oldestPageRow.id,
+              createdAt: oldestPageRow.created_at,
+            })
+          : null,
+      });
     } catch (error) {
       next(error);
     }
@@ -2707,11 +2808,12 @@ export function createConversationsRouter(
         const otherMembers = await database.query<{
           user_id: string;
           display_name: string;
+          username: string | null;
           email: string;
           is_locked: boolean;
           is_muted: boolean;
         }>(
-          `SELECT m.user_id, u.display_name, u.email, m.is_locked,
+          `SELECT m.user_id, u.display_name, u.username, u.email, m.is_locked,
                   m.is_muted AND (m.muted_until IS NULL OR m.muted_until > now()) AS is_muted
            FROM app_conversation_members m
            JOIN app_users u ON u.id = m.user_id
@@ -2731,15 +2833,29 @@ export function createConversationsRouter(
                 : attachments?.length
                   ? "Sent an attachment"
                   : "New message");
+          const mentionedUsernames = new Set(
+            (text.match(/@[a-z0-9_]+/gi) ?? []).map((mention) => mention.slice(1).toLowerCase()),
+          );
           for (const recipient of otherMembers.rows) {
             if (recipient.is_muted) continue;
+            const mentioned = Boolean(
+              recipient.username && mentionedUsernames.has(recipient.username.toLowerCase()),
+            );
             void notifyPushToUser(recipient.user_id, {
-              type: "message",
-              title: recipient.is_locked ? "Locked chat" : conversation.rows[0]?.name || sender.rows[0]?.display_name || "New message",
-              body: recipient.is_locked ? "New message in a locked chat" : notificationBody.slice(0, 240),
+              type: mentioned ? "mention" : "message",
+              title: recipient.is_locked
+                ? "New message"
+                : mentioned
+                  ? "You were mentioned"
+                  : conversation.rows[0]?.name || sender.rows[0]?.display_name || "New message",
+              body: recipient.is_locked
+                ? "New message"
+                : mentioned
+                  ? "You were mentioned in a message."
+                  : notificationBody.slice(0, 240),
               url: `/?conversation=${encodeURIComponent(conversationId)}`,
               conversationId,
-              tag: `msg-${conversationId}`,
+              tag: conversationId,
             }).catch((error: unknown) => {
               logger.warn({
                 userId: recipient.user_id,

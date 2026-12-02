@@ -13,6 +13,7 @@ import { createMessageExpiryScheduler } from "./messageExpiry.js";
 import { createR2AttachmentStorage } from "./objectStorage.js";
 import { createPushDelivery } from "./push.js";
 import { applyDatabaseMigrations } from "./db/migrate.js";
+import { createRedisPresenceStore } from "./presence.js";
 
 const config = parseConfig(process.env);
 const logger = createLogger(config);
@@ -36,6 +37,10 @@ database?.on("error", (error) => {
 if (database) {
   await applyDatabaseMigrations(database);
 }
+const redisPresence = await createRedisPresenceStore(config.redisUrl, logger);
+if (!redisPresence) {
+  logger.warn("REDIS_URL is not configured; focused-chat push suppression is limited to this server instance");
+}
 
 const defaultStaticDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
 const cwdStaticDir = resolve(process.cwd(), "apps/web/dist");
@@ -50,7 +55,7 @@ const staticDir =
 const server = createServer();
 const attachmentStorage = createR2AttachmentStorage();
 const pushDelivery = createPushDelivery(database, logger, config);
-const notifyPushToUser = pushDelivery.isConfigured ? pushDelivery.sendToUser : undefined;
+const notifyPushToUser = pushDelivery.isConfigured ? pushDelivery.notifyUser : undefined;
 const realtimeGateway = createRealtimeGateway(
   server,
   logger,
@@ -59,7 +64,9 @@ const realtimeGateway = createRealtimeGateway(
   notifyPushToUser,
   config.corsOrigin,
   config.trustProxy,
+  redisPresence,
 );
+pushDelivery.setFocusResolver(realtimeGateway.isUserFocused);
 const scheduledMessageScheduler = database
   ? createScheduledMessageScheduler(database, realtimeGateway.broadcastScheduledMessage, logger)
   : undefined;
@@ -130,6 +137,16 @@ async function shutdown(signal: string) {
         errorName: error instanceof Error ? error.name : "UnknownError",
       }, "Database pool shutdown failed");
       process.exitCode = 1;
+    }
+    if (redisPresence) {
+      try {
+        await redisPresence.close();
+      } catch (error) {
+        logger.error({
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        }, "Redis presence shutdown failed");
+        process.exitCode = 1;
+      }
     }
   }
 }

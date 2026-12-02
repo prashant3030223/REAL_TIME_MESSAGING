@@ -6,12 +6,6 @@ import {
   getBrowserPushStatus,
   type BrowserPushStatus,
 } from "../services/pushNotifications.js";
-import {
-  disableOneSignalPush,
-  enableOneSignalPush,
-  getOneSignalPushStatus,
-  isOneSignalConfigured,
-} from "../services/oneSignal.js";
 
 export function BrowserPushSettings() {
   const [status, setStatus] = useState<BrowserPushStatus | null>(null);
@@ -99,92 +93,6 @@ export function BrowserPushSettings() {
   );
 }
 
-function NativePushSettings() {
-  const [enabled, setEnabled] = useState(false);
-  const [checking, setChecking] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const configured = isOneSignalConfigured();
-
-  useEffect(() => {
-    let active = true;
-    if (!configured) {
-      setChecking(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    void getOneSignalPushStatus().then(
-      (status) => {
-        if (active) setEnabled(status.enabled);
-      },
-      (reason: unknown) => {
-        if (active) {
-          setError(reason instanceof Error ? reason.message : "Could not check notification permission.");
-        }
-      },
-    ).finally(() => {
-      if (active) setChecking(false);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [configured]);
-
-  async function enableNotifications() {
-    setBusy(true);
-    setError(null);
-    try {
-      if (enabled) {
-        await disableOneSignalPush();
-        setEnabled(false);
-      } else {
-        setEnabled(await enableOneSignalPush());
-      }
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not update push notification settings.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="tg">
-      <span>
-        Message &amp; Call Notifications
-        <small className="d">
-          {!configured
-            ? "OneSignal needs to be configured for this app build."
-            : enabled
-              ? "This device can receive alerts while Connect Sphere is in the background."
-              : "Enable alerts for new messages and incoming calls."}
-        </small>
-      </span>
-      <button
-        type="button"
-        className="btn ghost"
-        onClick={() => void enableNotifications()}
-        disabled={!configured || checking || busy}
-      >
-        {checking
-          ? "Checking…"
-          : busy
-            ? enabled ? "Turning off…" : "Enabling…"
-            : enabled
-              ? "Turn off"
-              : configured
-                ? "Enable"
-                : "Unavailable"}
-      </button>
-      {error && <small className="d" role="alert">{error}</small>}
-    </div>
-  );
-}
-
 export function PushNotificationSettings() {
-  return Capacitor.isNativePlatform()
-    ? <NativePushSettings />
-    : <BrowserPushSettings />;
+  return Capacitor.isNativePlatform() ? null : <BrowserPushSettings />;
 }

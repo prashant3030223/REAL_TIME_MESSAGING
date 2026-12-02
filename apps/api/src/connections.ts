@@ -5,6 +5,7 @@ import type { Pool, PoolClient } from "pg";
 import { ApiError } from "./errors.js";
 import type { AppLogger } from "./logger.js";
 import { resolveSessionUserId, SESSION_COOKIE_NAME } from "./auth.js";
+import type { PushNotificationPayload } from "./push.js";
 
 const CreateRequestSchema = z.object({
   userId: z.string().uuid(),
@@ -31,7 +32,11 @@ export async function areUsersConnected(
   return Boolean(result.rows[0]);
 }
 
-export function createConnectionsRouter(database: Pool | undefined, logger: AppLogger) {
+export function createConnectionsRouter(
+  database: Pool | undefined,
+  logger: AppLogger,
+  notifyPushToUser?: (userId: string, payload: PushNotificationPayload) => Promise<void>,
+) {
   const router = Router();
 
   async function getUserId(request: Request): Promise<string> {
@@ -180,6 +185,20 @@ export function createConnectionsRouter(database: Pool | undefined, logger: AppL
         [userId, parsed.data.userId],
       );
       await client.query("COMMIT");
+      if (notifyPushToUser) {
+        void notifyPushToUser(parsed.data.userId, {
+          type: "friend-request",
+          title: "New connection request",
+          body: "Someone wants to connect with you.",
+          url: "/?tab=people",
+          tag: "friend-request",
+        }).catch((error: unknown) => {
+          logger.warn({
+            userId: parsed.data.userId,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          }, "Could not enqueue a connection request push notification");
+        });
+      }
       response.status(201).json({ requestId: inserted.rows[0]?.id, status: "pending" });
     } catch (error) {
       if (client) await client.query("ROLLBACK");

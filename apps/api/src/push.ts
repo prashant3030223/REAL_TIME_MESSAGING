@@ -1,5 +1,5 @@
 import { Router } from "express";
-import type { Request } from "express";
+import type { NextFunction, Request, Response } from "express";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { sendNotification, setVapidDetails, WebPushError } from "web-push";
@@ -9,7 +9,7 @@ import { resolveSessionUserId, SESSION_COOKIE_NAME } from "./auth.js";
 import type { AppLogger } from "./logger.js";
 
 export type PushNotificationPayload = {
-  type: "message" | "call" | "call-ended";
+  type: "message" | "mention" | "call" | "call-ended" | "friend-request";
   title: string;
   body: string;
   url?: string;
@@ -23,6 +23,15 @@ type StoredSubscription = {
   endpoint: string;
   p256dh: string;
   auth: string;
+};
+
+type PendingNotification = {
+  userId: string;
+  payload: PushNotificationPayload;
+};
+
+type PushDeliveryDependencies = {
+  sendNotification?: typeof sendNotification;
 };
 
 const subscriptionSchema = z.object({
@@ -47,17 +56,21 @@ const subscriptionSchema = z.object({
     p256dh: z.string().min(20).max(256),
     auth: z.string().min(10).max(128),
   }).strict(),
+  expirationTime: z.number().nullable().optional(),
 }).strict();
 
 export function createPushDelivery(
   database: Pool | undefined,
   logger: AppLogger,
   config: AppConfig,
+  dependencies: PushDeliveryDependencies = {},
 ) {
   const { webPushPublicKey, webPushPrivateKey } = config;
-  const webPushConfigured = Boolean(database && webPushPublicKey && webPushPrivateKey);
-  const oneSignalConfigured = Boolean(config.oneSignalAppId && config.oneSignalRestApiKey);
-  const isConfigured = webPushConfigured || oneSignalConfigured;
+  const isConfigured = Boolean(database && webPushPublicKey && webPushPrivateKey);
+  const deliverWebPush = dependencies.sendNotification ?? sendNotification;
+  const queue: PendingNotification[] = [];
+  let processingQueue = false;
+  let recipientIsFocused = async (_userId: string, _conversationId: string) => false;
 
   if (database && webPushPublicKey && webPushPrivateKey) {
     setVapidDetails(
@@ -69,101 +82,116 @@ export function createPushDelivery(
   if (!isConfigured) {
     logger.warn(
       { databaseConfigured: Boolean(database) },
-      "Push notifications are disabled; configure OneSignal or Web Push VAPID keys and a database",
+      "Web Push notifications are disabled; configure VAPID keys and a database",
     );
   }
 
-  async function sendToUser(userId: string, payload: PushNotificationPayload): Promise<void> {
+  async function sendToSubscription(
+    userId: string,
+    subscription: StoredSubscription,
+    payload: PushNotificationPayload,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await deliverWebPush(
+          {
+            endpoint: subscription.endpoint,
+            keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+          },
+          JSON.stringify(payload),
+          {
+            TTL: payload.type === "message" || payload.type === "mention" ? 86_400 : 60,
+            urgency: payload.type === "message" || payload.type === "mention" ? "normal" : "high",
+            ...(payload.tag ? { topic: payload.tag.slice(0, 32) } : {}),
+          },
+        );
+        return;
+      } catch (error) {
+        if (error instanceof WebPushError && (error.statusCode === 404 || error.statusCode === 410)) {
+          await database!.query(
+            "DELETE FROM app_push_subscriptions WHERE endpoint = $1",
+            [subscription.endpoint],
+          );
+          logger.info(
+            { userId, statusCode: error.statusCode },
+            "Removed expired browser push subscription",
+          );
+          return;
+        }
+
+        const statusCode = error instanceof WebPushError ? error.statusCode : undefined;
+        const retryable = statusCode === undefined || statusCode === 408 || statusCode === 429 || statusCode >= 500;
+        if (!retryable || attempt === 2) {
+          logger.warn({
+            userId,
+            statusCode,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+            attempts: attempt + 1,
+          }, "Browser push delivery failed after retries");
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+      }
+    }
+  }
+
+  async function deliverNotification({ userId, payload }: PendingNotification): Promise<void> {
+    if (
+      payload.conversationId &&
+      await recipientIsFocused(userId, payload.conversationId)
+    ) return;
+    const subscriptions = await database!.query<StoredSubscription>(
+      "SELECT endpoint, p256dh, auth FROM app_push_subscriptions WHERE user_id = $1",
+      [userId],
+    );
+    await Promise.all(subscriptions.rows.map((subscription) =>
+      sendToSubscription(userId, subscription, payload)
+    ));
+  }
+
+  async function drainQueue(): Promise<void> {
+    if (processingQueue) return;
+    processingQueue = true;
+    try {
+      while (queue.length > 0) {
+        const batch = queue.splice(0, 4);
+        await Promise.all(batch.map(async (notification) => {
+          try {
+            await deliverNotification(notification);
+          } catch (error) {
+            logger.error({
+              userId: notification.userId,
+              errorName: error instanceof Error ? error.name : "UnknownError",
+            }, "Queued push notification could not be delivered");
+          }
+        }));
+      }
+    } finally {
+      processingQueue = false;
+      if (queue.length > 0) queueMicrotask(() => void drainQueue());
+    }
+  }
+
+  async function notifyUser(userId: string, payload: PushNotificationPayload): Promise<void> {
     if (!isConfigured) {
       throw new Error("Push notifications are not configured.");
     }
-
-    const deliveries: Promise<void>[] = [];
-    if (
-      oneSignalConfigured &&
-      config.oneSignalAppId &&
-      config.oneSignalRestApiKey &&
-      payload.type !== "call-ended"
-    ) {
-      deliveries.push((async () => {
-        const response = await fetch("https://api.onesignal.com/notifications", {
-          method: "POST",
-          headers: {
-            Authorization: `Key ${config.oneSignalRestApiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            app_id: config.oneSignalAppId,
-            include_aliases: { external_id: [userId] },
-            target_channel: "push",
-            headings: { en: payload.title },
-            contents: { en: payload.body },
-            data: payload,
-            ttl: payload.type === "message" ? 86_400 : 60,
-          }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!response.ok) {
-          logger.warn(
-            { userId, statusCode: response.status },
-            "OneSignal push delivery failed",
-          );
-          throw new Error(`OneSignal returned HTTP ${response.status}.`);
-        }
-      })());
+    if (queue.length >= 1_000) {
+      throw new Error("The Web Push queue is full.");
     }
-
-    if (webPushConfigured && database) {
-      deliveries.push((async () => {
-        const subscriptions = await database.query<StoredSubscription>(
-          "SELECT endpoint, p256dh, auth FROM app_push_subscriptions WHERE user_id = $1",
-          [userId],
-        );
-
-        await Promise.all(subscriptions.rows.map(async (subscription) => {
-          try {
-            await sendNotification(
-              {
-                endpoint: subscription.endpoint,
-                keys: { p256dh: subscription.p256dh, auth: subscription.auth },
-              },
-              JSON.stringify(payload),
-              {
-                TTL: payload.type === "message" ? 86_400 : 60,
-                urgency: payload.type === "message" ? "normal" : "high",
-                ...(payload.tag ? { topic: payload.tag.slice(0, 32) } : {}),
-              },
-            );
-          } catch (error) {
-            if (error instanceof WebPushError && (error.statusCode === 404 || error.statusCode === 410)) {
-              await database.query(
-                "DELETE FROM app_push_subscriptions WHERE endpoint = $1",
-                [subscription.endpoint],
-              );
-              logger.info(
-                { userId, statusCode: error.statusCode },
-                "Removed expired browser push subscription",
-              );
-              return;
-            }
-
-            logger.warn({
-              userId,
-              statusCode: error instanceof WebPushError ? error.statusCode : undefined,
-              errorName: error instanceof Error ? error.name : "UnknownError",
-            }, "Browser push delivery failed");
-          }
-        }));
-      })());
-    }
-
-    await Promise.all(deliveries);
+    queue.push({ userId, payload });
+    queueMicrotask(() => void drainQueue());
   }
 
   return {
     isConfigured,
-    publicKey: webPushConfigured ? webPushPublicKey ?? null : null,
-    sendToUser,
+    publicKey: isConfigured ? webPushPublicKey ?? null : null,
+    notifyUser,
+    sendToUser: notifyUser,
+    setFocusResolver(resolver: (userId: string, conversationId: string) => Promise<boolean> | boolean) {
+      recipientIsFocused = async (userId, conversationId) =>
+        await resolver(userId, conversationId);
+    },
   };
 }
 
@@ -195,7 +223,7 @@ export function createPushRouter(
     response.status(200).json({ publicKey: pushDelivery.publicKey });
   });
 
-  router.post("/subscriptions", async (request, response, next) => {
+  const subscribe = async (request: Request, response: Response, next: NextFunction) => {
     try {
       const { userId, database: authenticatedDatabase } = await getSession(request);
       const parsed = subscriptionSchema.safeParse(request.body);
@@ -207,14 +235,15 @@ export function createPushRouter(
       }
 
       await authenticatedDatabase.query(
-        `INSERT INTO app_push_subscriptions (user_id, endpoint, p256dh, auth)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO app_push_subscriptions (user_id, endpoint, p256dh, auth, user_agent)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (endpoint) DO UPDATE
          SET user_id = EXCLUDED.user_id,
              p256dh = EXCLUDED.p256dh,
              auth = EXCLUDED.auth,
+             user_agent = EXCLUDED.user_agent,
              updated_at = now()`,
-        [userId, parsed.data.endpoint, parsed.data.keys.p256dh, parsed.data.keys.auth],
+        [userId, parsed.data.endpoint, parsed.data.keys.p256dh, parsed.data.keys.auth, request.get("user-agent") ?? null],
       );
       response.status(201).json({ saved: true });
     } catch (error) {
@@ -227,9 +256,11 @@ export function createPushRouter(
       }, "Failed to save browser push subscription");
       next(new ApiError(500, "PUSH_SUBSCRIPTION_FAILED", "Could not enable push notifications."));
     }
-  });
+  };
+  router.post("/subscribe", subscribe);
+  router.post("/subscriptions", subscribe);
 
-  router.delete("/subscriptions", async (request, response, next) => {
+  const unsubscribe = async (request: Request, response: Response, next: NextFunction) => {
     try {
       const { userId, database: authenticatedDatabase } = await getSession(request);
       const parsed = z.object({ endpoint: z.string().url().max(4096) }).strict().safeParse(request.body);
@@ -251,7 +282,9 @@ export function createPushRouter(
       }, "Failed to remove browser push subscription");
       next(new ApiError(500, "PUSH_SUBSCRIPTION_FAILED", "Could not disable push notifications."));
     }
-  });
+  };
+  router.post("/unsubscribe", unsubscribe);
+  router.delete("/subscriptions", unsubscribe);
 
   return router;
 }

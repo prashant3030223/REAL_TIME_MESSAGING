@@ -553,6 +553,57 @@ test("readiness reports missing database as not ready", async () => {
   });
 });
 
+test("cookie-authenticated mutations reject an untrusted browser origin", async () => {
+  await withServer(undefined, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/__origin-check`, {
+      method: "POST",
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${randomBytes(32).toString("base64url")}`,
+        origin: "https://attacker.example",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+
+    assert.equal(response.status, 403);
+    assert.equal((await response.json() as { error: { code: string } }).error.code, "UNTRUSTED_ORIGIN");
+  }, { corsOrigin: "*" });
+});
+
+test("production cookie-authenticated mutations require an Origin header", async () => {
+  await withServer(undefined, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/__origin-check`, {
+      method: "POST",
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${randomBytes(32).toString("base64url")}`,
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+
+    assert.equal(response.status, 403);
+    assert.equal((await response.json() as { error: { code: string } }).error.code, "UNTRUSTED_ORIGIN");
+  }, { secureCookies: true });
+});
+
+test("cookie-authenticated mutations accept same-origin and Capacitor origins", async () => {
+  await withServer(undefined, async (baseUrl) => {
+    for (const origin of [baseUrl, "https://web.example", "capacitor://localhost", "https://localhost"]) {
+      const response = await fetch(`${baseUrl}/api/__origin-check`, {
+        method: "POST",
+        headers: {
+          cookie: `${SESSION_COOKIE_NAME}=${randomBytes(32).toString("base64url")}`,
+          origin,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+
+      assert.equal(response.status, 404, `origin ${origin} should reach API route resolution`);
+    }
+  }, { corsOrigin: "https://web.example" });
+});
+
 test("account routes report unavailable without database configuration", async () => {
   await withServer(undefined, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/auth/register`, {

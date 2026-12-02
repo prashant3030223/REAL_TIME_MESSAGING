@@ -44,9 +44,10 @@ async function withRealtimeServer(
 }
 
 function createConnectedClient(wsUrl: string, sessionToken?: string) {
+  const origin = new URL(wsUrl).origin.replace(/^ws:/, "http:");
   const ws = new WebSocket(wsUrl, sessionToken
-    ? { headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` } }
-    : undefined);
+    ? { headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`, Origin: origin } }
+    : { headers: { Origin: origin } });
   const messages: any[] = [];
   const waiting: {
     predicate: (msg: any) => boolean;
@@ -113,6 +114,20 @@ function createConnectedClient(wsUrl: string, sessionToken?: string) {
     countMessages: (predicate: (msg: any) => boolean) => messages.filter(predicate).length,
   };
 }
+
+test("WebSocket gateway rejects an untrusted Origin", async () => {
+  await withRealtimeServer(async (wsUrl) => {
+    const ws = new WebSocket(wsUrl, { headers: { Origin: "https://attacker.example" } });
+    const statusCode = await new Promise<number | undefined>((resolve, reject) => {
+      ws.once("unexpected-response", (_request, response) => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+      ws.once("error", reject);
+    });
+    assert.equal(statusCode, 403);
+  });
+});
 
 test("WebSocket clients receive connection:ack and presence updates", async () => {
   await withRealtimeServer(async (wsUrl) => {

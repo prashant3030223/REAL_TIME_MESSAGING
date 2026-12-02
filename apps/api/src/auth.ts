@@ -9,12 +9,12 @@ import type { AppLogger } from "./logger.js";
 import { sendSmsOtp, normalizePhoneNumber } from "./sms.js";
 import { sendPasswordResetEmail } from "./brevo.js";
 import { isPasswordStrong } from "./passwordPolicy.js";
+import { CAPACITOR_WEBVIEW_ORIGINS } from "./security/origin.js";
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PASSWORD_HASH_BYTES = 64;
 const SCRYPT_OPTIONS = { N: 32_768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_COOKIE_NAME = "connectsphere_session";
-const NATIVE_WEBVIEW_ORIGINS = new Set(["capacitor://localhost", "https://localhost"]);
 
 const loginSchema = z.object({
   email: z.string().trim().min(1).max(254),
@@ -289,7 +289,7 @@ function publicUser(user: PublicUser) {
 
 function sessionCookieSameSite(request: Request, secureCookies: boolean): "strict" | "none" {
   const origin = request.get("origin");
-  return secureCookies && origin && NATIVE_WEBVIEW_ORIGINS.has(origin) ? "none" : "strict";
+  return secureCookies && origin && CAPACITOR_WEBVIEW_ORIGINS.has(origin) ? "none" : "strict";
 }
 
 function setSessionCookie(request: Request, response: Response, token: string, secureCookies: boolean) {

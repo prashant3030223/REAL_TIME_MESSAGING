@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import express from "express";
+import type { Request } from "express";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
-import { createAuthRouter } from "./auth.js";
+import { createAuthRouter, SESSION_COOKIE_NAME } from "./auth.js";
+import { isTrustedWebOrigin } from "./security/origin.js";
 import { createTelemetryRouter } from "./telemetry.js";
 import { createConversationsRouter } from "./conversations.js";
 import type { DocumentAnnotationEvent } from "./conversations.js";
@@ -142,6 +144,21 @@ export function createApp({
   app.use("/api/stories", express.json({ limit: "8mb" }));
   app.use(express.json({ limit: "64kb" }));
   app.use(cookieParser());
+  app.use("/api", (request, _response, next) => {
+    const unsafeMethod = ["POST", "PUT", "PATCH", "DELETE"].includes(request.method);
+    const sessionCookie = request.cookies?.[SESSION_COOKIE_NAME];
+    const origin = request.get("origin");
+    if (
+      unsafeMethod &&
+      sessionCookie &&
+      ((!origin && secureCookies) ||
+        (origin && !isTrustedWebOrigin(origin, corsOrigin, getRequestOrigin(request))))
+    ) {
+      next(new ApiError(403, "UNTRUSTED_ORIGIN", "Request origin is not allowed."));
+      return;
+    }
+    next();
+  });
   app.use("/api", (request, response, next) => {
     response.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     response.setHeader("Pragma", "no-cache");
@@ -249,4 +266,9 @@ export function createApp({
   app.use(createErrorHandler(logger));
 
   return app;
+}
+
+function getRequestOrigin(request: Request): string | undefined {
+  const host = request.get("host");
+  return host ? `${request.protocol}://${host}` : undefined;
 }

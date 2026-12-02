@@ -57,6 +57,8 @@ const realtimeGateway = createRealtimeGateway(
   database,
   attachmentStorage,
   notifyPushToUser,
+  config.corsOrigin,
+  config.trustProxy,
 );
 const scheduledMessageScheduler = database
   ? createScheduledMessageScheduler(database, realtimeGateway.broadcastScheduledMessage, logger)

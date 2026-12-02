@@ -29,6 +29,8 @@ Configure the backend's existing `CORS_ORIGIN` variable to contain the native or
 CORS_ORIGIN=https://localhost,capacitor://localhost
 ```
 
+Set `CORS_ORIGIN` in the Render dashboard as well; the Render Blueprint declares it as a manually configured variable because the production web origin depends on deployment. Use exact origins only. Production rejects cookie-authenticated state-changing requests with a missing or untrusted `Origin`, and the WebSocket handshake requires a same-origin, configured, or recognized Capacitor origin.
+
 Use the deployed HTTPS API origin for native builds. Verify that TLS is valid and that the server permits credentialed requests from both origins. WebSocket connections use `wss://` against the same API host and authenticate with the session cookie. If attachments are stored in R2, configure that bucket's CORS policy for the required upload methods and headers; R2 credentials remain backend-only.
 
 The native project includes microphone/camera permissions for existing calls and media capture, native share/haptics, keyboard resizing, status bar/splash handling, lifecycle reconnect, Android hardware back handling, and a `connectsphere://` custom URL scheme. Domain-based Universal Links / Android App Links are not configured because the app's public link domain and association files have not been established.

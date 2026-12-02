@@ -13,6 +13,7 @@ import {
   resolveSessionUserId,
   SESSION_COOKIE_NAME,
 } from "./auth.js";
+import { isTrustedWebOrigin } from "./security/origin.js";
 import { areUsersConnected } from "./connections.js";
 import { persistMessageReaction } from "./messageReactions.js";
 import {
@@ -54,6 +55,8 @@ export function createRealtimeGateway(
   database?: Pool,
   providedAttachmentStorage?: R2AttachmentStorage,
   notifyPushToUser?: (userId: string, payload: PushNotificationPayload) => Promise<void>,
+  corsOrigin?: string,
+  trustProxy?: boolean | number | string,
 ) {
   const attachmentStorage = providedAttachmentStorage ?? createR2AttachmentStorage();
   const sessionByRequest = new WeakMap<object, Promise<string | null>>();
@@ -61,28 +64,46 @@ export function createRealtimeGateway(
   const wss = new WebSocketServer({
     server,
     path: "/ws",
-    ...(database ? {
-      verifyClient: (info, done) => {
-        const cookieHeader = info.req.headers.cookie ?? "";
-        const token = cookieHeader
-          .split(";")
-          .map((cookie) => cookie.trim())
-          .find((cookie) => cookie.startsWith(`${SESSION_COOKIE_NAME}=`))
-          ?.slice(SESSION_COOKIE_NAME.length + 1);
-        if (token) sessionTokenByRequest.set(info.req, token);
-        const session = resolveSessionUserId(database, token);
-        sessionByRequest.set(info.req, session);
-        void session.then(
-          (userId) => done(Boolean(userId), userId ? 200 : 401, userId ? "OK" : "Unauthorized"),
-          (error: unknown) => {
-            logger.error({
-              errorName: error instanceof Error ? error.name : "UnknownError",
-            }, "WebSocket session verification failed");
-            done(false, 503, "Session verification unavailable");
-          },
-        );
-      },
-    } : {}),
+    verifyClient: (info, done) => {
+      const request = info.req;
+      const forwardedProtocol = trustProxy
+        ? request.headers["x-forwarded-proto"]?.toString().split(",")[0]?.trim()
+        : undefined;
+      const protocol = forwardedProtocol === "https" ? "https" : "http";
+      const requestOrigin = request.headers.host
+        ? `${protocol}://${request.headers.host}`
+        : undefined;
+      const origin = request.headers.origin;
+
+      if (!isTrustedWebOrigin(origin, corsOrigin, requestOrigin)) {
+        done(false, 403, "Forbidden origin");
+        return;
+      }
+
+      if (!database) {
+        done(true);
+        return;
+      }
+
+      const cookieHeader = request.headers.cookie ?? "";
+      const token = cookieHeader
+        .split(";")
+        .map((cookie) => cookie.trim())
+        .find((cookie) => cookie.startsWith(`${SESSION_COOKIE_NAME}=`))
+        ?.slice(SESSION_COOKIE_NAME.length + 1);
+      if (token) sessionTokenByRequest.set(request, token);
+      const session = resolveSessionUserId(database, token);
+      sessionByRequest.set(request, session);
+      void session.then(
+        (userId) => done(Boolean(userId), userId ? 200 : 401, userId ? "OK" : "Unauthorized"),
+        (error: unknown) => {
+          logger.error({
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          }, "WebSocket session verification failed");
+          done(false, 503, "Session verification unavailable");
+        },
+      );
+    },
   });
   const clients = new Map<string, RealtimeClient>();
   const callParticipants = new Map<string, Set<string>>();

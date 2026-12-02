@@ -802,20 +802,20 @@ export function App() {
     avatarConfig: AvatarConfig;
   }>(() => {
     const storedProfile = getStored("cs_profile", {
-      name: "Prashant Yadav",
-      user: "@prashant",
-      username: "prashant",
-      email: "prashant@connectsphere.app",
+      name: "",
+      user: "",
+      username: "",
+      email: "",
       statusIndex: 0,
       avatarIndex: 0,
       avatar: "",
       avatarConfig: DEFAULT_AVATAR_CONFIG,
     });
-    const userStr = storedProfile.user || "@prashant";
+    const userStr = storedProfile.user || (storedProfile.username ? `@${storedProfile.username}` : "");
     return {
       ...storedProfile,
       user: userStr,
-      username: (storedProfile.username || userStr).replace("@", ""),
+      username: (storedProfile.username || userStr).replace(/^@/, ""),
       avatar: storedProfile.avatar || "",
       avatarConfig: storedProfile.avatarConfig || DEFAULT_AVATAR_CONFIG,
     };
@@ -831,7 +831,8 @@ export function App() {
   }, [settingsDetailOpen, settingsSection]);
 
   // Authentication State
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => getStored("cs_logged_in", true));
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [isAuthChecking, setIsAuthChecking] = useState(true);
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
@@ -913,10 +914,6 @@ export function App() {
   const [signupUserCheckStatus, setSignupUserCheckStatus] = useState<"idle" | "checking" | "available" | "unavailable">("idle");
   const [signupUserCheckMessage, setSignupUserCheckMessage] = useState("");
 
-  useEffect(() => {
-    setStored("cs_logged_in", isLoggedIn);
-  }, [isLoggedIn]);
-
   const handleDeleteAccount = async (confirmation: string) => {
     if (confirmation !== "DELETE") {
       showToast("Type DELETE exactly to confirm account removal.");
@@ -944,7 +941,6 @@ export function App() {
         Object.keys(localStorage)
           .filter((key) => key.startsWith("cs_"))
           .forEach((key) => localStorage.removeItem(key));
-        localStorage.setItem("cs_logged_in", "false");
         window.location.reload();
       } catch {
         showToast("Account deleted. Reload this page to finish clearing local data.");
@@ -2135,6 +2131,83 @@ export function App() {
   // Registered Platform Members for user discovery, search & suggestions
   const [platformUsers, setPlatformUsers] = useState<PlatformUser[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+
+    const restoreSession = async () => {
+      try {
+        const response = await fetch("/api/auth/me");
+        if (cancelled) return;
+        if (response.status === 401) {
+          setCurrentUserId(null);
+          setIsLoggedIn(false);
+          setUserProfile((previous) => ({
+            ...previous,
+            name: "",
+            user: "",
+            username: "",
+            email: "",
+            avatar: "",
+            avatarConfig: DEFAULT_AVATAR_CONFIG,
+          }));
+          return;
+        }
+        if (!response.ok) throw new Error("Could not verify the current account session.");
+
+        const result = await response.json() as {
+          user?: {
+            id?: string;
+            displayName?: string;
+            username?: string;
+            email?: string;
+            avatar?: string;
+            avatarConfig?: AvatarConfig;
+          };
+        };
+        if (cancelled) return;
+        const user = result.user;
+        if (!user || typeof user.id !== "string" || !user.id) {
+          throw new Error("The session response did not contain a valid account.");
+        }
+
+        const username = user.username?.replace(/^@/, "") ?? "";
+        setCurrentUserId(user.id);
+        setUserProfile((previous) => ({
+          ...previous,
+          name: user.displayName ?? "",
+          user: username ? `@${username}` : "",
+          username,
+          email: user.email ?? "",
+          avatar: user.avatar ?? "",
+          avatarConfig: user.avatarConfig ?? DEFAULT_AVATAR_CONFIG,
+        }));
+        setIsLoggedIn(true);
+      } catch (error) {
+        if (cancelled) return;
+        setCurrentUserId(null);
+        setIsLoggedIn(false);
+        setUserProfile((previous) => ({
+          ...previous,
+          name: "",
+          user: "",
+          username: "",
+          email: "",
+          avatar: "",
+          avatarConfig: DEFAULT_AVATAR_CONFIG,
+        }));
+        console.error("Could not verify the saved account session:", error);
+        showToast("Could not verify your session. Check your connection and sign in again.");
+      } finally {
+        if (!cancelled) setIsAuthChecking(false);
+      }
+    };
+
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
+
   const verifiedAppPinUserIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (
@@ -8094,6 +8167,24 @@ export function App() {
     });
   };
 
+  if (isAuthChecking) {
+    return (
+      <main
+        role="status"
+        aria-live="polite"
+        style={{
+          minHeight: "100dvh",
+          display: "grid",
+          placeItems: "center",
+          background: "#070d12",
+          color: "#f2f5f7",
+        }}
+      >
+        Checking your session…
+      </main>
+    );
+  }
+
   if (!isLoggedIn) {
     return (
       <WhatsAppAuth
@@ -8109,8 +8200,8 @@ export function App() {
               name: user.displayName,
               user: `@${uName}`,
               username: uName,
-              email: user.email || previous.email,
-              avatar: user.avatar || previous.avatar,
+              email: user.email || "",
+              avatar: user.avatar || "",
               avatarConfig: user.avatarConfig || previous.avatarConfig,
             };
           });

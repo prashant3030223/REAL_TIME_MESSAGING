@@ -6,6 +6,7 @@ import {
   formatCallTimestamp,
   formatConversationTimestamp,
   formatLastSeen,
+  formatMessageDateDivider,
 } from "./services/time.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { CallModal } from "./components/CallModal.js";
@@ -80,6 +81,7 @@ export interface ChatMessage {
   type: "in" | "me" | "poll";
   text: string;
   time: string;
+  createdAt?: string;
   status?: "queued" | "sent" | "delivered" | "read";
   reactions?: Record<string, string>;
   replyTo?: string | null;
@@ -1268,6 +1270,15 @@ export function App() {
 
   const [currentChatId, setCurrentChatId] = useState<number>(1);
   const currentChat: ChatItem = (chats.length > 0 && (chats.find((c) => c.id === currentChatId) || chats[0])) || EMPTY_CHAT;
+  const messageDateDividers = useMemo(() => {
+    let previousDateDivider = "";
+    return currentChat.msgs.map((message) => {
+      const dateDivider = formatMessageDateDivider(message.createdAt, new Date(lastSeenClock));
+      if (!dateDivider || dateDivider === previousDateDivider) return "";
+      previousDateDivider = dateDivider;
+      return dateDivider;
+    });
+  }, [currentChat.msgs, lastSeenClock]);
   const isCurrentChatMessagesLoading = Boolean(
     currentChat.conversationId &&
     loadingMessagesConversationId === currentChat.conversationId &&
@@ -1913,6 +1924,7 @@ export function App() {
           type: "me",
           text: trimmed,
           time: getNow(),
+          createdAt: sentAt,
           status: "sent",
           replyTo: currentSlide?.t ? `Story: "${currentSlide.t}"` : "Story Photo",
         };
@@ -3483,6 +3495,9 @@ export function App() {
               time: Number.isNaN(timestamp.getTime())
                 ? getNow()
                 : `${String(timestamp.getHours()).padStart(2, "0")}:${String(timestamp.getMinutes()).padStart(2, "0")}`,
+              ...(message.timestamp && !Number.isNaN(timestamp.getTime())
+                ? { createdAt: timestamp.toISOString() }
+                : {}),
               status,
               replyTo,
               image: message.image || (attachment?.type === "image" ? attachment.url : undefined),
@@ -3671,11 +3686,15 @@ export function App() {
       const text = typeof msg.text === "string"
         ? msg.text
         : msg.image ? "📷 Photo" : msg.doc ? "📄 Document" : msg.audioUrl ? "🎤 Voice note" : "Message";
+      const receivedAt = typeof msg.createdAt === "string" && !Number.isNaN(Date.parse(msg.createdAt))
+        ? msg.createdAt
+        : new Date().toISOString();
       const newMsg: ChatMessage = {
         id: msg.id,
         type: msg.pollData ? "poll" : "in",
         text,
         time: msg.time || getNow(),
+        createdAt: receivedAt,
         image: msg.image,
         imageName: msg.imageName,
         doc: msg.doc,
@@ -3687,9 +3706,6 @@ export function App() {
         pollData: msg.pollData,
         linkPreviewDisabled: msg.linkPreviewDisabled === true,
       };
-      const receivedAt = typeof msg.createdAt === "string" && !Number.isNaN(Date.parse(msg.createdAt))
-        ? msg.createdAt
-        : new Date().toISOString();
       if (!isChatMuted(incomingChat)) {
         soundFx.playReceived();
         triggerHaptic(25);
@@ -5631,6 +5647,7 @@ export function App() {
       type: "me",
       text: text || (messageFields.image ? "📷 Photo" : messageFields.doc ? "📄 Document" : messageFields.audioUrl || audioBlob ? "🎤 Voice note" : "Message"),
       time: getNow(),
+      createdAt: sentAt,
       status: isOffline ? "queued" : "sent",
       replyTo: replyToText,
       expiresAt,
@@ -6556,7 +6573,7 @@ export function App() {
     const time = result.message.createdAt
       ? formatCallTimestamp(result.message.createdAt)
       : getNow();
-    const message: ChatMessage = { id, type: "me", text: summary, time, status: "sent" };
+    const message: ChatMessage = { id, type: "me", text: summary, time, createdAt: messageAt, status: "sent" };
     setChats((previous) => previous.map((chat) => {
       if (chat.conversationId !== call.conversationId || chat.msgs.some((item) => item.id === id)) {
         return chat;
@@ -7314,7 +7331,7 @@ export function App() {
       const time = result.message.createdAt
         ? formatCallTimestamp(result.message.createdAt)
         : getNow();
-      const message: ChatMessage = { id, type: "me", text, time, status: "sent" };
+      const message: ChatMessage = { id, type: "me", text, time, createdAt: messageAt, status: "sent" };
       const online = isContactOnline(user.username) || isContactOnline(user.displayName);
       const fallbackChat: ChatItem = {
         id: existingChat?.id ?? Date.now(),
@@ -8665,10 +8682,9 @@ export function App() {
                 ))}
               </div>
             )}
-            {!isCurrentChatMessagesLoading && <div className="day">Today</div>}
-
           {currentChat.msgs.map((m, idx) => {
             const isMe = m.type === "me";
+            const dateDivider = messageDateDividers[idx];
             const isCallSummary = /^(?:voice|video) call ·/i.test(m.text.trim());
             const isLinkOnlyMessage =
               !m.linkPreviewDisabled &&
@@ -8680,6 +8696,7 @@ export function App() {
 
             return (
               <React.Fragment key={m.id || idx}>
+                {dateDivider && <div className="day">{dateDivider}</div>}
                 <div
                   className={`m ${isMe ? "me" : ""} ${m.status === "read" ? "read" : ""} ${isCallSummary ? "call-summary" : ""} ${activeMessageOptionsId === m.id ? "message-options-open" : ""}`}
                   tabIndex={0}

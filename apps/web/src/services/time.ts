@@ -70,6 +70,23 @@ export function formatConversationTimestamp(timestamp: string | undefined, now =
   });
 }
 
+export function formatMessageDateDivider(timestamp: string | undefined, now = new Date()): string {
+  if (!timestamp) return "";
+  const date = parseTimestamp(timestamp);
+  if (!date) return "";
+  if (isSameLocalDay(date, now)) return "Today";
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (isSameLocalDay(date, yesterday)) return "Yesterday";
+
+  return date.toLocaleDateString([], {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+}
+
 export function formatLastSeen(timestamp: string | undefined, now = new Date()): string {
   if (!timestamp || timestamp === "Offline") return "Offline";
   if (timestamp === "Online now") return timestamp;

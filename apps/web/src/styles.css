@@ -744,6 +744,9 @@ textarea:focus-visible {
 }
 
 .day {
+  position: sticky;
+  top: 0;
+  z-index: 4;
   align-self: center;
   font-size: 12px;
   color: var(--mut);

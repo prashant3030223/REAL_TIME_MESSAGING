@@ -1041,7 +1041,10 @@ export function createRealtimeGateway(
 
     ws.on("message", async (data) => {
       try {
-        if (session) await session;
+        if (session) {
+          const authenticatedUserId = await session;
+          if (authenticatedUserId) client.userId = authenticatedUserId;
+        }
         if (database && !client.userId) {
           ws.close(1008, "Authentication required");
           return;

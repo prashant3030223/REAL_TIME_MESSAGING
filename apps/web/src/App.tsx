@@ -14,6 +14,7 @@ import {
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { CallModal } from "./components/CallModal.js";
 import { QrModal } from "./components/QrModal.js";
+import { PushNotificationSettings } from "./components/BrowserPushSettings.js";
 import { StoryEditor } from "./components/StoryEditor.js";
 import WorkspaceNotesEditor, {
   hasVisibleNotes,
@@ -50,6 +51,7 @@ import {
 import { createCompressedProfileAvatar } from "./services/avatarImage.js";
 import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
+import { syncOneSignalIdentity } from "./services/oneSignal.js";
 import { isRemoteReaction } from "./services/reactions.js";
 import { updateConversationForIncomingMessage } from "./services/conversationMessages.js";
 import { findLocalConversation } from "./services/chatIdentity.js";
@@ -2227,6 +2229,13 @@ export function App() {
       cancelled = true;
     };
   }, [showToast]);
+
+  useEffect(() => {
+    if (isAuthChecking || (isLoggedIn && !currentUserId)) return;
+    void syncOneSignalIdentity(isLoggedIn ? currentUserId : null).catch((error: unknown) => {
+      console.error("Could not sync the signed-in user with OneSignal:", error);
+    });
+  }, [currentUserId, isAuthChecking, isLoggedIn]);
 
   const verifiedAppPinUserIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -11464,17 +11473,7 @@ export function App() {
                       </button>
                     </div>
 
-                    <div className="tg">
-                      <span>Browser notifications</span>
-                      <button
-                        className="sw2 on"
-                        onClick={(e) => {
-                          e.currentTarget.classList.toggle("on");
-                          showToast("Browser push notifications updated");
-                        }}
-                        aria-label="Browser notifications"
-                      />
-                    </div>
+                    <PushNotificationSettings />
                   </div>
                 </>
               )}

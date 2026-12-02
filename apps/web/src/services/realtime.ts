@@ -139,6 +139,10 @@ class RealtimeClient {
     }
   }
 
+  isConnectionOpen(): boolean {
+    return this.isConnected && this.ws?.readyState === WebSocket.OPEN;
+  }
+
   public connect(user?: User) {
     if (user) {
       const identityChanged = this.currentUser !== null && this.currentUser.id !== user.id;
@@ -299,6 +303,17 @@ class RealtimeClient {
     this.isConnected = false;
     this.rejectConnectionWaiters(new Error("Realtime connection was closed."));
     this.closeSocket(true);
+  }
+
+  public reconnect() {
+    if (!this.currentUser) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.isConnected = false;
+    this.closeSocket(true);
+    this.connect();
   }
 
   private closeSocket(detachHandlers: boolean) {

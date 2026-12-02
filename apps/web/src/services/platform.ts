@@ -4,6 +4,7 @@ import { Keyboard, KeyboardResize } from "@capacitor/keyboard";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { realtime } from "./realtime.js";
+import { initializeOneSignal } from "./oneSignal.js";
 
 export type AppPlatform = "android" | "ios" | "web";
 
@@ -30,6 +31,11 @@ export async function initializeNativePlatform(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
 
   document.documentElement.dataset.platform = getAppPlatform();
+  try {
+    await initializeOneSignal();
+  } catch (error) {
+    console.error("Could not initialize OneSignal push notifications:", error);
+  }
 
   const nativeSetup = [
     StatusBar.setStyle({ style: Style.Light }),
@@ -50,7 +56,7 @@ export async function initializeNativePlatform(): Promise<void> {
 
   await CapacitorApp.addListener("appStateChange", ({ isActive }) => {
     document.documentElement.dataset.appState = isActive ? "active" : "inactive";
-    if (isActive) realtime.connect();
+    if (isActive) realtime.reconnect();
   });
 
   await CapacitorApp.addListener("appUrlOpen", ({ url }) => {

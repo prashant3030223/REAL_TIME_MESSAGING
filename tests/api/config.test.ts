@@ -30,6 +30,23 @@ test("rejects malformed configuration with field-level detail", () => {
   assert.throws(() => parseConfig({ NODE_ENV: "preview" }), /NODE_ENV/);
   assert.throws(() => parseConfig({ NODE_ENV: "production" }), /DATABASE_URL is required in production/);
   assert.throws(() => parseConfig({ VAPID_PUBLIC_KEY: "public-only" }), /VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY/);
+  assert.throws(() => parseConfig({ ONESIGNAL_APP_ID: "not-an-app-id" }), /ONESIGNAL_APP_ID/);
+  assert.throws(() => parseConfig({
+    ONESIGNAL_APP_ID: "00000000-0000-4000-8000-000000000001",
+  }), /ONESIGNAL_APP_ID and ONESIGNAL_REST_API_KEY/);
+});
+
+test("parses OneSignal backend credentials", () => {
+  assert.deepEqual(parseConfig({
+    ONESIGNAL_APP_ID: "00000000-0000-4000-8000-000000000001",
+    ONESIGNAL_REST_API_KEY: "test-rest-api-key",
+  }), {
+    nodeEnv: "development",
+    port: 3001,
+    logLevel: "info",
+    oneSignalAppId: "00000000-0000-4000-8000-000000000001",
+    oneSignalRestApiKey: "test-rest-api-key",
+  });
 });
 
 test("parses production and networking settings", () => {

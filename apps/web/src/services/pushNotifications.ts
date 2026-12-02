@@ -68,7 +68,15 @@ export async function getBrowserPushStatus(): Promise<BrowserPushStatus> {
     };
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration) {
+    return {
+      supported: false,
+      permission: Notification.permission,
+      subscribed: false,
+      requiresHomeScreenInstall,
+    };
+  }
   return {
     supported: true,
     permission: Notification.permission,

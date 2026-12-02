@@ -8,6 +8,9 @@ const config: CapacitorConfig = {
     androidScheme: "https",
     iosScheme: "capacitor",
   },
+  ios: {
+    handleApplicationNotifications: false,
+  },
   plugins: {
     Keyboard: {
       resize: "body",

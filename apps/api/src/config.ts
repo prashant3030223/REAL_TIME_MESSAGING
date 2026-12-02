@@ -13,11 +13,19 @@ const configSchema = z.object({
   VAPID_PUBLIC_KEY: z.string().trim().min(1).optional(),
   VAPID_PRIVATE_KEY: z.string().trim().min(1).optional(),
   VAPID_SUBJECT: z.string().trim().min(1).optional(),
+  ONESIGNAL_APP_ID: z.string().uuid().optional(),
+  ONESIGNAL_REST_API_KEY: z.string().trim().min(1).optional(),
 }).refine(
   (value) => Boolean(value.VAPID_PUBLIC_KEY) === Boolean(value.VAPID_PRIVATE_KEY),
   {
     message: "VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured together.",
     path: ["VAPID_PRIVATE_KEY"],
+  },
+).refine(
+  (value) => Boolean(value.ONESIGNAL_APP_ID) === Boolean(value.ONESIGNAL_REST_API_KEY),
+  {
+    message: "ONESIGNAL_APP_ID and ONESIGNAL_REST_API_KEY must be configured together.",
+    path: ["ONESIGNAL_REST_API_KEY"],
   },
 );
 
@@ -34,6 +42,8 @@ export type AppConfig = {
   webPushPublicKey?: string;
   webPushPrivateKey?: string;
   webPushSubject?: string;
+  oneSignalAppId?: string;
+  oneSignalRestApiKey?: string;
 };
 
 export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {
@@ -62,6 +72,8 @@ export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {
     VAPID_PUBLIC_KEY,
     VAPID_PRIVATE_KEY,
     VAPID_SUBJECT,
+    ONESIGNAL_APP_ID,
+    ONESIGNAL_REST_API_KEY,
   } = parsed.data;
 
   const trustProxyParsed =
@@ -95,5 +107,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): AppConfig {
     ...(VAPID_PUBLIC_KEY !== undefined ? { webPushPublicKey: VAPID_PUBLIC_KEY } : {}),
     ...(VAPID_PRIVATE_KEY !== undefined ? { webPushPrivateKey: VAPID_PRIVATE_KEY } : {}),
     ...(VAPID_SUBJECT !== undefined ? { webPushSubject: VAPID_SUBJECT } : {}),
+    ...(ONESIGNAL_APP_ID !== undefined ? { oneSignalAppId: ONESIGNAL_APP_ID } : {}),
+    ...(ONESIGNAL_REST_API_KEY !== undefined ? { oneSignalRestApiKey: ONESIGNAL_REST_API_KEY } : {}),
   };
 }

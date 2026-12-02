@@ -168,6 +168,62 @@ test("WebSocket clients receive connection:ack and presence updates", async () =
   });
 });
 
+test("authenticated WebSocket subscriptions work while profile hydration is pending", async () => {
+  const userId = "00000000-0000-4000-8000-000000000101";
+  const conversationId = "00000000-0000-4000-8000-000000000102";
+  let markProfileQueryStarted!: () => void;
+  const profileQueryStarted = new Promise<void>((resolve) => {
+    markProfileQueryStarted = resolve;
+  });
+  let resolveProfileQuery!: (result: { rows: Array<Record<string, unknown>> }) => void;
+  const profileQuery = new Promise<{ rows: Array<Record<string, unknown>> }>((resolve) => {
+    resolveProfileQuery = resolve;
+  });
+  const database = {
+    query: async (sql: string) => {
+      if (sql.includes("SELECT user_id FROM app_sessions")) {
+        return { rows: [{ user_id: userId }] };
+      }
+      if (sql.includes("SELECT username, display_name, avatar, phone FROM app_users")) {
+        markProfileQueryStarted();
+        return profileQuery;
+      }
+      if (sql.includes("FROM app_conversation_members")) {
+        return { rows: [{ user_id: userId }] };
+      }
+      throw new Error(`Unexpected realtime startup race query: ${sql}`);
+    },
+  } as unknown as Pool;
+
+  await withRealtimeServer(async (wsUrl) => {
+    const client = createConnectedClient(wsUrl, "a".repeat(43));
+    try {
+      await client.openPromise;
+      await client.waitFor((message) => message.type === "connection:ack");
+      await profileQueryStarted;
+      client.ws.send(JSON.stringify({
+        type: "conversation:subscribe",
+        payload: { conversationId },
+      }));
+      const subscribed = await client.waitFor(
+        (message) => message.type === "conversation:subscribed",
+        1000,
+      );
+      assert.equal(subscribed.payload.conversationId, conversationId);
+    } finally {
+      resolveProfileQuery({
+        rows: [{
+          username: "realtime-user",
+          display_name: "Realtime User",
+          avatar: null,
+          phone: null,
+        }],
+      });
+      client.ws.close();
+    }
+  }, database);
+});
+
 test("realtime story posts include a signed video URL for recipients", async () => {
   const ownerId = "00000000-0000-4000-8000-000000000101";
   const recipientId = "00000000-0000-4000-8000-000000000102";

@@ -55,7 +55,9 @@ export function createPushDelivery(
   config: AppConfig,
 ) {
   const { webPushPublicKey, webPushPrivateKey } = config;
-  const isConfigured = Boolean(database && webPushPublicKey && webPushPrivateKey);
+  const webPushConfigured = Boolean(database && webPushPublicKey && webPushPrivateKey);
+  const oneSignalConfigured = Boolean(config.oneSignalAppId && config.oneSignalRestApiKey);
+  const isConfigured = webPushConfigured || oneSignalConfigured;
 
   if (database && webPushPublicKey && webPushPrivateKey) {
     setVapidDetails(
@@ -63,62 +65,104 @@ export function createPushDelivery(
       webPushPublicKey,
       webPushPrivateKey,
     );
-  } else {
+  }
+  if (!isConfigured) {
     logger.warn(
       { databaseConfigured: Boolean(database) },
-      "Browser push notifications are disabled; configure Web Push VAPID keys and a database",
+      "Push notifications are disabled; configure OneSignal or Web Push VAPID keys and a database",
     );
   }
 
   async function sendToUser(userId: string, payload: PushNotificationPayload): Promise<void> {
-    if (!isConfigured || !database) {
-      throw new Error("Browser push notifications are not configured.");
+    if (!isConfigured) {
+      throw new Error("Push notifications are not configured.");
     }
 
-    const subscriptions = await database.query<StoredSubscription>(
-      "SELECT endpoint, p256dh, auth FROM app_push_subscriptions WHERE user_id = $1",
-      [userId],
-    );
-
-    await Promise.all(subscriptions.rows.map(async (subscription) => {
-      try {
-        await sendNotification(
-          {
-            endpoint: subscription.endpoint,
-            keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+    const deliveries: Promise<void>[] = [];
+    if (
+      oneSignalConfigured &&
+      config.oneSignalAppId &&
+      config.oneSignalRestApiKey &&
+      payload.type !== "call-ended"
+    ) {
+      deliveries.push((async () => {
+        const response = await fetch("https://api.onesignal.com/notifications", {
+          method: "POST",
+          headers: {
+            Authorization: `Key ${config.oneSignalRestApiKey}`,
+            "Content-Type": "application/json",
           },
-          JSON.stringify(payload),
-          {
-            TTL: payload.type === "message" ? 86_400 : 60,
-            urgency: payload.type === "message" ? "normal" : "high",
-            ...(payload.tag ? { topic: payload.tag.slice(0, 32) } : {}),
-          },
-        );
-      } catch (error) {
-        if (error instanceof WebPushError && (error.statusCode === 404 || error.statusCode === 410)) {
-          await database.query(
-            "DELETE FROM app_push_subscriptions WHERE endpoint = $1",
-            [subscription.endpoint],
+          body: JSON.stringify({
+            app_id: config.oneSignalAppId,
+            include_aliases: { external_id: [userId] },
+            target_channel: "push",
+            headings: { en: payload.title },
+            contents: { en: payload.body },
+            data: payload,
+            ttl: payload.type === "message" ? 86_400 : 60,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) {
+          logger.warn(
+            { userId, statusCode: response.status },
+            "OneSignal push delivery failed",
           );
-          logger.info(
-            { userId, statusCode: error.statusCode },
-            "Removed expired browser push subscription",
-          );
-          return;
+          throw new Error(`OneSignal returned HTTP ${response.status}.`);
         }
+      })());
+    }
 
-        logger.warn({
-          userId,
-          statusCode: error instanceof WebPushError ? error.statusCode : undefined,
-          errorName: error instanceof Error ? error.name : "UnknownError",
-        }, "Browser push delivery failed");
-      }
-    }));
+    if (webPushConfigured && database) {
+      deliveries.push((async () => {
+        const subscriptions = await database.query<StoredSubscription>(
+          "SELECT endpoint, p256dh, auth FROM app_push_subscriptions WHERE user_id = $1",
+          [userId],
+        );
+
+        await Promise.all(subscriptions.rows.map(async (subscription) => {
+          try {
+            await sendNotification(
+              {
+                endpoint: subscription.endpoint,
+                keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+              },
+              JSON.stringify(payload),
+              {
+                TTL: payload.type === "message" ? 86_400 : 60,
+                urgency: payload.type === "message" ? "normal" : "high",
+                ...(payload.tag ? { topic: payload.tag.slice(0, 32) } : {}),
+              },
+            );
+          } catch (error) {
+            if (error instanceof WebPushError && (error.statusCode === 404 || error.statusCode === 410)) {
+              await database.query(
+                "DELETE FROM app_push_subscriptions WHERE endpoint = $1",
+                [subscription.endpoint],
+              );
+              logger.info(
+                { userId, statusCode: error.statusCode },
+                "Removed expired browser push subscription",
+              );
+              return;
+            }
+
+            logger.warn({
+              userId,
+              statusCode: error instanceof WebPushError ? error.statusCode : undefined,
+              errorName: error instanceof Error ? error.name : "UnknownError",
+            }, "Browser push delivery failed");
+          }
+        }));
+      })());
+    }
+
+    await Promise.all(deliveries);
   }
 
   return {
     isConfigured,
-    publicKey: database && webPushPublicKey && webPushPrivateKey ? webPushPublicKey : null,
+    publicKey: webPushConfigured ? webPushPublicKey ?? null : null,
     sendToUser,
   };
 }

@@ -1000,9 +1000,29 @@ export function App() {
     }
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) {
+        throw new Error("Could not sign out. Please try again.");
+      }
+    } catch (error) {
+      console.error("Could not sign out:", error);
+      showToast(error instanceof Error ? error.message : "Could not sign out. Please try again.");
+      return;
+    }
+
     setIsLoggedIn(false);
     setCurrentUserId(null);
+    setUserProfile((previous) => ({
+      ...previous,
+      name: "",
+      user: "",
+      username: "",
+      email: "",
+      avatar: "",
+      avatarConfig: DEFAULT_AVATAR_CONFIG,
+    }));
     showToast("Signed out successfully");
     soundFx.playReaction();
     triggerHaptic([20, 40]);

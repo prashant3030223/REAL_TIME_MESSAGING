@@ -8189,7 +8189,7 @@ export function App() {
 
   if (isAuthChecking) {
     return (
-      <main className="auth-signin-transition" role="status" aria-live="polite">
+      <main className="auth-signin-transition auth-session-check" role="status" aria-live="polite">
         <div className="auth-signin-card">
           <div className="auth-signin-visual" aria-hidden="true">
             <span className="auth-signin-orbit auth-signin-orbit-outer" />
@@ -8200,6 +8200,10 @@ export function App() {
           </div>
           <strong>Checking your session</strong>
           <p>Getting Connect Sphere ready</p>
+          <div className="auth-session-status" aria-hidden="true">
+            <span className="auth-session-status-dot" />
+            <span>Verifying securely</span>
+          </div>
           <div className="auth-signin-progress" aria-hidden="true">
             <span />
           </div>

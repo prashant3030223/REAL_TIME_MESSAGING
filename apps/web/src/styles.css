@@ -12059,6 +12059,95 @@ body[data-wp="mesh"]::before {
   animation: auth-progress-slide 1.25s ease-in-out infinite;
 }
 
+.auth-session-check {
+  overflow: hidden;
+  padding: max(24px, env(safe-area-inset-top, 0px)) 24px
+    max(24px, env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(460px 380px at 50% 43%, color-mix(in srgb, var(--acc) 30%, transparent), transparent 72%),
+    radial-gradient(900px 700px at 15% 100%, rgba(32, 113, 145, 0.13), transparent 70%),
+    #070a12;
+}
+
+.auth-session-check::before {
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(circle at 30% 35%, color-mix(in srgb, var(--acc) 12%, transparent), transparent 30%),
+    radial-gradient(circle at 70% 65%, rgba(56, 189, 248, 0.09), transparent 28%);
+  content: "";
+  pointer-events: none;
+  animation: auth-session-ambient 9s ease-in-out infinite alternate;
+}
+
+.auth-session-check .auth-signin-card {
+  position: relative;
+  overflow: hidden;
+  width: min(100%, 360px);
+  padding: 38px 30px 30px;
+  border-color: color-mix(in srgb, var(--acc) 34%, rgba(210, 216, 236, 0.17));
+  background: linear-gradient(155deg, rgba(28, 35, 54, 0.97), rgba(11, 15, 25, 0.99));
+  box-shadow:
+    0 32px 100px rgba(0, 0, 0, 0.56),
+    0 0 70px color-mix(in srgb, var(--acc) 12%, transparent),
+    inset 0 1px rgba(255, 255, 255, 0.1);
+  animation: auth-session-card-enter 560ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.auth-session-check .auth-signin-card::before {
+  position: absolute;
+  top: 0;
+  left: -70%;
+  width: 55%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--acc) 65%, white), transparent);
+  content: "";
+  animation: auth-session-card-glint 4.5s ease-in-out 700ms infinite;
+}
+
+.auth-session-check .auth-signin-visual {
+  filter: drop-shadow(0 10px 24px color-mix(in srgb, var(--acc) 20%, transparent));
+}
+
+.auth-session-check .auth-signin-logo {
+  animation: auth-session-logo-breathe 2.4s ease-in-out infinite;
+}
+
+.auth-session-check .auth-session-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 20px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #c4ccda;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+}
+
+.auth-session-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #68e3b2;
+  box-shadow: 0 0 12px rgba(104, 227, 178, 0.75);
+  animation: auth-session-status-pulse 1.4s ease-in-out infinite;
+}
+
+.auth-session-check .auth-signin-progress {
+  height: 5px;
+  margin-top: 20px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.auth-session-check .auth-signin-progress span {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--acc) 75%, #75e8ff), #fff);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--acc) 65%, transparent);
+}
+
 @keyframes auth-spin {
   to { transform: rotate(360deg); }
 }
@@ -12079,6 +12168,30 @@ body[data-wp="mesh"]::before {
 @keyframes auth-progress-slide {
   from { transform: translateX(-120%); }
   to { transform: translateX(320%); }
+}
+
+@keyframes auth-session-ambient {
+  from { transform: translate3d(-2%, -1%, 0) scale(0.96); opacity: 0.55; }
+  to { transform: translate3d(2%, 1%, 0) scale(1.04); opacity: 1; }
+}
+
+@keyframes auth-session-card-enter {
+  from { opacity: 0; transform: translateY(18px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes auth-session-card-glint {
+  0%, 30% { transform: translateX(0); opacity: 0; }
+  45% { opacity: 1; }
+  65%, 100% { transform: translateX(310%); opacity: 0; }
+}
+
+@keyframes auth-session-logo-breathe {
+  50% { transform: scale(1.07); box-shadow: 0 16px 44px color-mix(in srgb, var(--acc) 55%, transparent); }
+}
+
+@keyframes auth-session-status-pulse {
+  50% { opacity: 0.45; transform: scale(0.78); }
 }
 
 @media (max-width: 600px) {
@@ -12131,7 +12244,12 @@ body[data-wp="mesh"]::before {
   .auth-signin-transition,
   .auth-signin-orbit,
   .auth-signin-logo,
-  .auth-signin-progress span {
+  .auth-signin-progress span,
+  .auth-session-check::before,
+  .auth-session-check .auth-signin-card,
+  .auth-session-check .auth-signin-card::before,
+  .auth-session-check .auth-signin-logo,
+  .auth-session-status-dot {
     animation: none;
   }
 

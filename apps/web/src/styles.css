@@ -3418,9 +3418,10 @@ html.rm * {
   grid-column: 1;
   grid-row: 1;
   display: flex;
+  align-self: center;
   align-items: center;
   justify-content: center;
-  padding-top: 0.45em;
+  padding-top: 0;
 }
 
 .notes-editor-content .workspace-task-item > div,

@@ -225,17 +225,36 @@ function collectTaskItems(document: JSONContent): TaskItemValue[] {
   return tasks.filter((task) => task.text);
 }
 
+export function normalizeTaskItemText(
+  text: string,
+  currentChecked: boolean,
+): { text: string; checked: boolean; removedPrefixLength: number } {
+  let removedPrefixLength = 0;
+  let checked = currentChecked;
+  while (true) {
+    const marker = /^\s*(?:[-*+]\s+)?\[([ xX])\]\s+/.exec(text.slice(removedPrefixLength));
+    if (!marker) break;
+    removedPrefixLength += marker[0].length;
+    checked = marker[1]?.toLowerCase() === "x";
+  }
+  return {
+    text: text.slice(removedPrefixLength),
+    checked,
+    removedPrefixLength,
+  };
+}
+
 function removeTaskMarkdownMarkers(editor: Editor): void {
   editor.commands.command(({ tr, state }) => {
     const markers: Array<{ position: number; length: number; checked: boolean }> = [];
     state.doc.descendants((node, position) => {
       if (node.type.name !== "taskItem" || node.firstChild?.type.name !== "paragraph") return;
-      const marker = /^\s*(?:[-*+]\s+)?\[([ xX])\]\s+/.exec(node.firstChild.textContent);
-      if (marker) {
+      const marker = normalizeTaskItemText(node.firstChild.textContent, Boolean(node.attrs.checked));
+      if (marker.removedPrefixLength) {
         markers.push({
           position,
-          length: marker[0].length,
-          checked: marker[1]?.toLowerCase() === "x",
+          length: marker.removedPrefixLength,
+          checked: marker.checked,
         });
       }
     });

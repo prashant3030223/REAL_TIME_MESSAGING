@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { JSONContent } from "@tiptap/core";
-import { hasVisibleNotes, notesToMarkdown } from "../../apps/web/src/components/WorkspaceNotesEditor.js";
+import {
+  hasVisibleNotes,
+  normalizeTaskItemText,
+  notesToMarkdown,
+} from "../../apps/web/src/components/WorkspaceNotesEditor.js";
 
 const formattedDocument: JSONContent = {
   type: "doc",
@@ -65,4 +69,12 @@ test("Workspace Notes detects visible text in rich documents rather than JSON ma
   assert.equal(hasVisibleNotes(saved), true);
   assert.equal(hasVisibleNotes(empty), false);
   assert.equal(hasVisibleNotes("# Legacy markdown"), true);
+});
+
+test("Workspace Notes removes repeated task Markdown markers and keeps the final checkbox state", () => {
+  assert.deepEqual(normalizeTaskItemText("- [ ] [x] sjshh", false), {
+    text: "sjshh",
+    checked: true,
+    removedPrefixLength: 10,
+  });
 });

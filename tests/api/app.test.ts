@@ -963,6 +963,57 @@ test("message history uses 30-item cursor pages without duplicate messages", asy
   });
 });
 
+test("message history supports an additive after-cursor delta query", async () => {
+  await withServer(undefined, async (baseUrl) => {
+    const conversationResponse = await fetch(`${baseUrl}/api/conversations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Delta sync",
+        type: "direct",
+        peerUserId: "00000000-0000-4000-8000-000000000023",
+      }),
+    });
+    const { conversation } = await conversationResponse.json() as { conversation: { id: string } };
+    const first = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: randomUUID(), text: "Existing message" }),
+    });
+    const firstResult = await first.json() as { message: { id: string; createdAt: string } };
+    const cursor = Buffer.from(JSON.stringify({
+      id: firstResult.message.id,
+      createdAt: firstResult.message.createdAt,
+    })).toString("base64url");
+
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const newMessageId = randomUUID();
+    const created = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: newMessageId, text: "Missed message" }),
+    });
+    assert.equal(created.status, 201);
+
+    const deltaResponse = await fetch(
+      `${baseUrl}/api/conversations/${conversation.id}/messages?after=${encodeURIComponent(cursor)}`,
+    );
+    const delta = await deltaResponse.json() as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+    };
+    assert.deepEqual(delta.messages.map((message) => message.id), [newMessageId]);
+    assert.equal(delta.hasMore, false);
+    assert.equal(delta.nextCursor, null);
+
+    const ambiguous = await fetch(
+      `${baseUrl}/api/conversations/${conversation.id}/messages?cursor=${encodeURIComponent(cursor)}&after=${encodeURIComponent(cursor)}`,
+    );
+    assert.equal(ambiguous.status, 400);
+  });
+});
+
 test("forwarded-message metadata is preserved and validated", async () => {
   await withServer(undefined, async (baseUrl) => {
     const conversationResponse = await fetch(`${baseUrl}/api/conversations`, {
@@ -2239,6 +2290,10 @@ test("serves frontend static assets and Single Page Application fallback when co
         assert.equal(rootRes.headers.get("cache-control"), "no-cache");
         const rootHtml = await rootRes.text();
         assert.match(rootHtml, /ConnectSphere SPA/);
+
+        const indexRes = await fetch(`${baseUrl}/index.html`);
+        assert.equal(indexRes.status, 200);
+        assert.equal(indexRes.headers.get("cache-control"), "no-cache");
 
         // SPA route serves index.html
         const spaRes = await fetch(`${baseUrl}/chats/active-call`);

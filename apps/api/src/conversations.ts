@@ -2390,8 +2390,13 @@ export function createConversationsRouter(
   router.get("/:id/messages", async (request, response, next) => {
     const conversationId = request.params["id"] ?? "";
     let cursor: MessageCursor | null;
+    let afterCursor: MessageCursor | null;
     try {
       cursor = decodeMessageCursor(request.query["cursor"]);
+      afterCursor = decodeMessageCursor(request.query["after"]);
+      if (cursor && afterCursor) {
+        throw new ApiError(400, "INVALID_MESSAGE_CURSOR", "Use either cursor or after, not both.");
+      }
     } catch (error) {
       next(error);
       return;
@@ -2405,14 +2410,26 @@ export function createConversationsRouter(
       const orderedMessages = allMessages.sort((left, right) =>
         Date.parse(right.timestamp) - Date.parse(left.timestamp) || right.id.localeCompare(left.id)
       );
-      const eligibleMessages = orderedMessages.filter((message) =>
-        !cursor ||
-        Date.parse(message.timestamp) < Date.parse(cursor.createdAt) ||
-        (Date.parse(message.timestamp) === Date.parse(cursor.createdAt) && message.id < cursor.id)
-      );
+      const eligibleMessages = orderedMessages.filter((message) => {
+        if (afterCursor) {
+          return Date.parse(message.timestamp) > Date.parse(afterCursor.createdAt) ||
+            (
+              Date.parse(message.timestamp) === Date.parse(afterCursor.createdAt) &&
+              message.id > afterCursor.id
+            );
+        }
+        return !cursor ||
+          Date.parse(message.timestamp) < Date.parse(cursor.createdAt) ||
+          (Date.parse(message.timestamp) === Date.parse(cursor.createdAt) && message.id < cursor.id);
+      });
+      if (afterCursor) {
+        eligibleMessages.sort((left, right) =>
+          Date.parse(left.timestamp) - Date.parse(right.timestamp) || left.id.localeCompare(right.id)
+        );
+      }
       const page = eligibleMessages.slice(0, MESSAGE_PAGE_SIZE);
       const hasMore = eligibleMessages.length > MESSAGE_PAGE_SIZE;
-      const pinned = cursor
+      const pinned = cursor || afterCursor
         ? []
         : orderedMessages.filter((message) =>
             "isPinned" in message && message.isPinned === true
@@ -2424,7 +2441,7 @@ export function createConversationsRouter(
         );
       const scheduledMessages = inMemoryScheduledMessages.get(conversationId) ?? [];
       response.status(200).json({
-        messages: [...messages, ...scheduledMessages].sort(
+        messages: [...messages, ...(afterCursor ? [] : scheduledMessages)].sort(
           (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
         ),
         hasMore,
@@ -2441,8 +2458,12 @@ export function createConversationsRouter(
     try {
       const userId = await getUserId(request);
       await requireMembership(conversationId, userId, request);
-      const cursorClause = cursor ? "AND (m.created_at, m.id) < ($2::timestamptz, $3::uuid)" : "";
-      const messageQuery = cursor
+      const pageCursor = afterCursor ?? cursor;
+      const cursorOperator = afterCursor ? ">" : "<";
+      const cursorClause = pageCursor
+        ? `AND (m.created_at, m.id) ${cursorOperator} ($2::timestamptz, $3::uuid)`
+        : "";
+      const messageQuery = pageCursor
         ? database.query<MessageRow>(
             `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
                     u.avatar AS sender_avatar, m.text, m.attachments, m.voice_note,
@@ -2452,9 +2473,9 @@ export function createConversationsRouter(
              WHERE m.conversation_id = $1
                AND (m.expires_at IS NULL OR m.expires_at > now())
                ${cursorClause}
-             ORDER BY m.created_at DESC, m.id DESC
+             ORDER BY m.created_at ${afterCursor ? "ASC" : "DESC"}, m.id ${afterCursor ? "ASC" : "DESC"}
              LIMIT $4`,
-            [conversationId, cursor.createdAt, cursor.id, MESSAGE_PAGE_SIZE + 1],
+            [conversationId, pageCursor.createdAt, pageCursor.id, MESSAGE_PAGE_SIZE + 1],
           )
         : database.query<MessageRow>(
             `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
@@ -2470,7 +2491,9 @@ export function createConversationsRouter(
           );
       const [result, scheduled, pinned] = await Promise.all([
         messageQuery,
-        database.query<ScheduledMessageRow>(
+        afterCursor
+          ? Promise.resolve({ rows: [] as ScheduledMessageRow[] })
+          : database.query<ScheduledMessageRow>(
           `SELECT scheduled.id, scheduled.conversation_id, scheduled.sender_id,
                   sender.display_name AS sender_name, sender.avatar AS sender_avatar,
                   scheduled.text, scheduled.metadata, scheduled.scheduled_for,
@@ -2484,7 +2507,7 @@ export function createConversationsRouter(
            LIMIT 100`,
           [conversationId, userId],
         ),
-        cursor
+        cursor || afterCursor
           ? Promise.resolve({ rows: [] as MessageRow[] })
           : database.query<MessageRow>(
               `SELECT m.id, m.conversation_id, m.sender_id, u.display_name AS sender_name,
@@ -2502,7 +2525,7 @@ export function createConversationsRouter(
       const hasMore = result.rows.length > MESSAGE_PAGE_SIZE;
       const pageRows = result.rows.slice(0, MESSAGE_PAGE_SIZE);
       const oldestPageRow = pageRows.at(-1);
-      const pageMessages = pageRows.slice().reverse().map(toMessage);
+      const pageMessages = (afterCursor ? pageRows : pageRows.slice().reverse()).map(toMessage);
       const pageIds = new Set(pageMessages.map((message) => message.id));
       const messages = [
         ...pageMessages,

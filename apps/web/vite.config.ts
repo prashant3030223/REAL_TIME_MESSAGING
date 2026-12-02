@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { visualizer } from "rollup-plugin-visualizer";
 
 const tlsKeyPath = process.env.CONNECTSPHERE_TLS_KEY;
 const tlsCertPath = process.env.CONNECTSPHERE_TLS_CERT;
@@ -15,10 +16,19 @@ const https = tlsKeyPath && tlsCertPath
       cert: readFileSync(tlsCertPath),
     }
   : undefined;
+const analyzePlugin = process.env.ANALYZE === "true"
+  ? visualizer({
+      filename: process.env.ANALYZE_FILE ?? "dist/bundle-report.html",
+      template: "treemap",
+      gzipSize: true,
+      brotliSize: true,
+      open: false,
+    })
+  : undefined;
 
 export default defineConfig({
   root: "apps/web",
-  plugins: [react()],
+  plugins: [react(), ...(analyzePlugin ? [analyzePlugin] : [])],
   server: {
     ...(https ? { https } : {}),
     proxy: {
@@ -41,14 +51,13 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     cssCodeSplit: true,
+    minify: true,
+    sourcemap: false,
     target: "es2020",
-    chunkSizeWarningLimit: 600,
+    chunkSizeWarningLimit: 200,
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules/pdfjs-dist/")) {
-            return "vendor-pdfjs";
-          }
           if (id.includes("node_modules/pdf-lib/")) {
             return "vendor-pdf-lib";
           }

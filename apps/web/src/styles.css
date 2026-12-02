@@ -71,7 +71,7 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--tx);
-  font: 500 15px/1.4 Figtree, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 500 15px/1.4 "Figtree Variable", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   overflow: hidden;
   position: relative;
   touch-action: manipulation;
@@ -2367,6 +2367,40 @@ html.rm * {
 
 .toast.show {
   opacity: 1;
+}
+
+.route-skeleton,
+.settings-inline-loading {
+  min-height: 120px;
+  border-radius: 16px;
+  background: var(--card);
+  animation: route-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.settings-inline-loading {
+  min-height: 48px;
+}
+
+@keyframes route-skeleton-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.app-update-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(90px + env(safe-area-inset-bottom, 0px));
+  z-index: 61;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--tx);
+  transform: translateX(-50%);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
 }
 
 @media (max-width: 1100px) {

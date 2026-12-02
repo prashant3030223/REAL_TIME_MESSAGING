@@ -5,6 +5,7 @@ import express from "express";
 import type { Request } from "express";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
+import compression from "compression";
 import { createAuthRouter, SESSION_COOKIE_NAME } from "./auth.js";
 import { isTrustedWebOrigin } from "./security/origin.js";
 import { createTelemetryRouter } from "./telemetry.js";
@@ -75,6 +76,12 @@ export function createApp({
 }: AppDependencies) {
   const app = express();
   app.disable("x-powered-by");
+  app.use(compression({
+    filter: (request, response) => {
+      if (request.headers.range || request.path.includes("/attachments/")) return false;
+      return compression.filter(request, response);
+    },
+  }));
 
   if (trustProxy) {
     app.set("trust proxy", trustProxy === true ? 1 : trustProxy);
@@ -87,10 +94,10 @@ export function createApp({
         directives: {
           defaultSrc: ["'self'"],
           scriptSrc: ["'self'"],
-          styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", "data:", "blob:", "https://images.unsplash.com", "https://*.mzstatic.com"],
           connectSrc: ["'self'", "ws:", "wss:", "https://itunes.apple.com", "https://*.itunes.apple.com"],
-          fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
+          fontSrc: ["'self'", "data:"],
           mediaSrc: ["'self'", "blob:", "data:", "https:"],
           objectSrc: ["'none'"],
         },
@@ -237,7 +244,15 @@ export function createApp({
     if (existsSync(assetsDir)) {
       app.use("/assets", express.static(assetsDir, { maxAge: "1y", immutable: true }));
     }
-    app.use(express.static(staticDir, { maxAge: "1h", index: false }));
+    app.use(express.static(staticDir, {
+      maxAge: "1h",
+      index: false,
+      setHeaders: (response, filePath) => {
+        if (path.basename(filePath) === "index.html") {
+          response.setHeader("Cache-Control", "no-cache");
+        }
+      },
+    }));
 
     app.use((request, response, next) => {
       if (request.method !== "GET" && request.method !== "HEAD") {

@@ -1,5 +1,5 @@
 // ConnectSphere Production Service Worker
-const CACHE_NAME = "connect-sphere-v2";
+const CACHE_NAME = "connect-sphere-v3";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -9,16 +9,42 @@ const STATIC_ASSETS = [
   "/icon-512.png",
   "/manifest.webmanifest",
 ];
+const IMAGE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Install Event - Precache critical shell
+async function getShellAssets() {
+  const response = await fetch("/index.html", { cache: "no-store" });
+  if (!response.ok) throw new Error(`Could not fetch the app shell (${response.status}).`);
+  const html = await response.text();
+  const assets = new Set([...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)]
+    .map((match) => match[1])
+    .filter((asset) => typeof asset === "string"));
+  const stylesheets = [...assets].filter((asset) => asset.endsWith(".css"));
+  for (const stylesheet of stylesheets) {
+    const cssResponse = await fetch(stylesheet, { cache: "no-store" });
+    if (!cssResponse.ok) throw new Error(`Could not fetch the app stylesheet (${cssResponse.status}).`);
+    const css = await cssResponse.text();
+    for (const match of css.matchAll(/url\((?:["']?)(\/assets\/[^)'"]+\.woff2)(?:["']?)\)/g)) {
+      if (match[1]) assets.add(match[1]);
+    }
+  }
+  return { html, assets: [...assets] };
+}
+
+// Install Event - Precache the shell and its initial hashed bundles.
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch((err) => {
-        console.warn("Pre-caching some assets skipped:", err);
-      });
-    }).then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const { html, assets } = await getShellAssets();
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(STATIC_ASSETS.filter((asset) => asset !== "/index.html"));
+    await cache.put("/index.html", new Response(html, {
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
+    }));
+    await cache.addAll(assets);
+  })());
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "SKIP_WAITING") event.waitUntil(self.skipWaiting());
 });
 
 // Activate Event - Clean up stale caches
@@ -90,10 +116,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests (HTML SPA fallback)
+  const isImage = /\.(?:png|jpe?g|webp|avif)$/i.test(url.pathname);
+  // Keep the shell fresh; use the versioned precache only when the network is unavailable.
   if (event.request.mode === "navigate") {
     event.respondWith(
-      fetch(event.request).catch(async () => {
+      fetch(new Request(event.request, { cache: "no-store" })).catch(async () => {
         const cached = await caches.match("/index.html");
         return cached || new Response("ConnectSphere is currently offline.", {
           status: 503,
@@ -104,30 +131,46 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first / Stale-while-revalidate for static assets
+  // Hashed assets and same-origin images use cache-first with a bounded image lifetime.
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      const fetchPromise = fetch(event.request)
-        .then((networkResponse) => {
-          if (
-            networkResponse &&
-            networkResponse.status === 200 &&
-            (url.pathname.startsWith("/assets/") || url.pathname.endsWith(".svg") || url.pathname.endsWith(".css") || url.pathname.endsWith(".js"))
-          ) {
-            const responseToCache = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseToCache);
-            });
-          }
-          return networkResponse;
-        })
-        .catch(() => cachedResponse || new Response("This resource is unavailable offline.", {
+    (async () => {
+      const cachedResponse = await caches.match(event.request);
+      const cachedAt = Number(cachedResponse?.headers.get("X-ConnectSphere-Cached-At"));
+      const cachedImageIsFresh = isImage &&
+        Number.isFinite(cachedAt) &&
+        Date.now() - cachedAt < IMAGE_CACHE_MAX_AGE_MS;
+      if (cachedResponse && (!isImage || cachedImageIsFresh)) return cachedResponse;
+
+      try {
+        const networkResponse = await fetch(event.request);
+        if (
+          networkResponse.ok &&
+          (
+            url.pathname.startsWith("/assets/") ||
+            url.pathname.endsWith(".svg") ||
+            url.pathname.endsWith(".woff2") ||
+            isImage
+          )
+        ) {
+          const headers = new Headers(networkResponse.headers);
+          if (isImage) headers.set("X-ConnectSphere-Cached-At", String(Date.now()));
+          const responseToCache = new Response(networkResponse.clone().body, {
+            status: networkResponse.status,
+            statusText: networkResponse.statusText,
+            headers,
+          });
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(event.request, responseToCache);
+        }
+        return networkResponse;
+      } catch {
+        if (cachedResponse && (!isImage || cachedImageIsFresh)) return cachedResponse;
+        return new Response("This resource is unavailable offline.", {
           status: 503,
           headers: { "Content-Type": "text/plain" },
-        }));
-
-      return cachedResponse || fetchPromise;
-    })
+        });
+      }
+    })()
   );
 });
 

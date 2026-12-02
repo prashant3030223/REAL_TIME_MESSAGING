@@ -14,15 +14,8 @@ import {
   formatMessageDateDivider,
 } from "./services/time.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
-import { CallModal } from "./components/CallModal.js";
-import { QrModal } from "./components/QrModal.js";
-import { PushNotificationSettings } from "./components/BrowserPushSettings.js";
 import { getBrowserPushStatus } from "./services/pushNotifications.js";
-import { StoryEditor } from "./components/StoryEditor.js";
-import WorkspaceNotesEditor, {
-  hasVisibleNotes,
-  type WorkspaceNotesEditorHandle,
-} from "./components/WorkspaceNotesEditor.js";
+import { hasVisibleNotes } from "./services/notesContent.js";
 import { createUuid } from "./services/ids.js";
 import {
   STORY_BGS,
@@ -36,7 +29,6 @@ import type {
   StoryTextLayer,
 } from "./services/storyEditor.js";
 import { WhatsAppAuth } from "./views/WhatsAppAuth.js";
-import { GameZone } from "./views/GameZone.js";
 import type {
   GameInvitation,
   GameZonePlayer,
@@ -57,6 +49,18 @@ import { storage } from "./services/storage.js";
 import { isRemoteReaction } from "./services/reactions.js";
 import { updateConversationForIncomingMessage } from "./services/conversationMessages.js";
 import { findLocalConversation } from "./services/chatIdentity.js";
+import {
+  enqueueMessage,
+  getQueuedMessages,
+  loadStartupSnapshot,
+  removeQueuedMessage,
+  saveStartupSnapshot,
+} from "./services/offlineStore.js";
+import {
+  decodeMessageSyncCursor,
+  encodeMessageSyncCursor,
+  getMessageSyncCursor,
+} from "./services/messageCursor.js";
 import type { AvatarConfig } from "./services/avatarConfig.js";
 import type {
   CallParticipant,
@@ -67,6 +71,23 @@ import type {
 } from "./services/types.js";
 
 const DocumentViewer = React.lazy(() => import("./components/DocumentViewer.js"));
+const CallModal = React.lazy(() =>
+  import("./components/CallModal.js").then((module) => ({ default: module.CallModal }))
+);
+const QrModal = React.lazy(() =>
+  import("./components/QrModal.js").then((module) => ({ default: module.QrModal }))
+);
+const PushNotificationSettings = React.lazy(() =>
+  import("./components/BrowserPushSettings.js").then((module) => ({ default: module.PushNotificationSettings }))
+);
+const StoryEditor = React.lazy(() =>
+  import("./components/StoryEditor.js").then((module) => ({ default: module.StoryEditor }))
+);
+const WorkspaceNotesEditor = React.lazy(() => import("./components/WorkspaceNotesEditor.js"));
+const GameZone = React.lazy(() =>
+  import("./views/GameZone.js").then((module) => ({ default: module.GameZone }))
+);
+type WorkspaceNotesEditorHandle = import("./components/WorkspaceNotesEditor.js").WorkspaceNotesEditorHandle;
 
 // --- Types ---
 export type TabType = "chats" | "calls" | "people" | "spaces" | "workspace" | "games" | "settings";
@@ -826,6 +847,13 @@ export function App() {
   // Toast
   const [toastText, setToastText] = useState("");
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [appUpdateAvailable, setAppUpdateAvailable] = useState(false);
+
+  useEffect(() => {
+    const showUpdate = () => setAppUpdateAvailable(true);
+    window.addEventListener("connectsphere:update-available", showUpdate);
+    return () => window.removeEventListener("connectsphere:update-available", showUpdate);
+  }, []);
 
   const showToast = useCallback((text: string) => {
     setToastText(text);
@@ -1402,10 +1430,13 @@ export function App() {
 
   // Real browser network connection state
   const [isOffline, setIsOffline] = useState(typeof navigator !== "undefined" ? !navigator.onLine : false);
+  const syncOfflineMessagesRef = useRef<() => void>(() => {});
+  const offlineFlushInProgressRef = useRef(false);
   useEffect(() => {
     const handleOnline = () => {
       setIsOffline(false);
-      handleSyncOfflineMessages();
+      realtime.reconnect();
+      syncOfflineMessagesRef.current();
     };
     const handleOffline = () => setIsOffline(true);
     window.addEventListener("online", handleOnline);
@@ -1439,12 +1470,16 @@ export function App() {
 
   // Initial Chats Data (Cleaned of mock data)
   const [chats, setChats] = useState<ChatItem[]>(() =>
-    getCleanStored(
+    getCleanStored<ChatItem[]>(
       "cs_chats",
       (c) => isLegacyMockName(c?.n) || isLegacyMockName(c?.peerUsername),
       []
-    )
+    ).filter((chat) => chat.type !== "locked").map((chat) => ({
+      ...chat,
+      msgs: (chat.msgs ?? []).slice(-30),
+    }))
   );
+  const [cachedLastConversationId, setCachedLastConversationId] = useState<string | null>(null);
   const [isConversationListLoading, setIsConversationListLoading] = useState(true);
   const [loadingMessagesConversationId, setLoadingMessagesConversationId] = useState<string | null>(null);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
@@ -1467,6 +1502,19 @@ export function App() {
 
   const [currentChatId, setCurrentChatId] = useState<number>(1);
   const currentChat: ChatItem = (chats.length > 0 && (chats.find((c) => c.id === currentChatId) || chats[0])) || EMPTY_CHAT;
+  useEffect(() => {
+    if (!cachedLastConversationId || isConversationListLoading) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("conversation") || url.searchParams.has("tab")) return;
+    const cachedChat = chats.find((chat) =>
+      chat.conversationId === cachedLastConversationId && chat.type !== "locked"
+    );
+    if (!cachedChat) return;
+    setActiveTab("chats");
+    setCurrentChatId(cachedChat.id);
+    if (window.matchMedia("(max-width: 820px)").matches) setMobileChatOpen(true);
+    setCachedLastConversationId(null);
+  }, [cachedLastConversationId, chats, isConversationListLoading]);
   useEffect(() => {
     if (isConversationListLoading) return;
     const url = new URL(window.location.href);
@@ -2320,6 +2368,24 @@ export function App() {
   const [platformUsers, setPlatformUsers] = useState<PlatformUser[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   useEffect(() => {
+    if (!isLoggedIn || !currentUserId) return;
+    let active = true;
+    void loadStartupSnapshot<ChatItem>(currentUserId)
+      .then((snapshot) => {
+        if (!active || !snapshot) return;
+        const safeChats = snapshot.chats.filter((chat) => chat.type !== "locked");
+        setChats((previous) => previous.length > 0 ? previous : safeChats);
+        setCachedLastConversationId(snapshot.lastConversationId);
+      })
+      .catch((error: unknown) => {
+        console.error("Could not restore the cached conversation list:", error);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUserId, isLoggedIn]);
+
+  useEffect(() => {
     let cancelled = false;
 
     const restoreSession = async () => {
@@ -3070,34 +3136,9 @@ export function App() {
     }
 
     setIsConversationListLoading(true);
-    void Promise.all([
-      fetch("/api/auth/me").then((response) => {
-        if (response.status === 401) {
-          setIsLoggedIn(false);
-          return null;
-        }
-        if (!response.ok) throw new Error("Could not verify the current account session.");
-        return response.json();
-      }),
-      fetch("/api/conversations").then((response) => response.ok ? response.json() : null),
-    ]).then(([meResult, conversationsResult]) => {
-      const me = meResult?.user;
-      if (me?.id) {
-        setCurrentUserId(me.id);
-        setUserProfile((previous) => {
-          const uName = me.username ? me.username.replace("@", "") : previous.username;
-          return {
-            ...previous,
-            name: me.displayName || previous.name,
-            user: uName ? `@${uName}` : previous.user,
-            username: uName,
-            email: me.email || previous.email,
-            avatar: me.avatar || previous.avatar,
-            avatarConfig: me.avatarConfig || previous.avatarConfig,
-          };
-        });
-      }
-
+    void fetch("/api/conversations")
+      .then((response) => response.ok ? response.json() : null)
+      .then((conversationsResult) => {
       const conversations = conversationsResult?.conversations;
       if (Array.isArray(conversations)) {
         setChats((previous) => {
@@ -3139,7 +3180,7 @@ export function App() {
               c: local?.c ?? GRADIENTS[index % GRADIENTS.length]!,
               i: name[0]?.toUpperCase() || "C",
               on: local?.on ?? 0,
-              last: lastMessage?.text ? `${lastMessage.senderId === me?.id ? "You: " : ""}${lastMessage.text}` : "Chat started",
+              last: lastMessage?.text ? `${lastMessage.senderId === currentUserId ? "You: " : ""}${lastMessage.text}` : "Chat started",
               t: formatConversationTimestamp(
                 lastMessage?.timestamp || conversation.updatedAt,
                 new Date(lastSeenClock),
@@ -3421,10 +3462,30 @@ export function App() {
     isTyping: boolean;
   } | null>(null);
 
-  // Save to LocalStorage whenever state changes
+  // Persist only unlocked conversation previews and recent messages on this device.
   useEffect(() => {
-    setStored("cs_chats", chats);
+    const safeChats = chats
+      .filter((chat) => chat.type !== "locked")
+      .map((chat) => ({ ...chat, msgs: (chat.msgs ?? []).slice(-30) }));
+    setStored("cs_chats", safeChats);
   }, [chats]);
+
+  useEffect(() => {
+    if (!isLoggedIn || !currentUserId) return;
+    const safeChats = chats
+      .filter((chat) => chat.type !== "locked")
+      .map((chat) => ({ ...chat, msgs: (chat.msgs ?? []).slice(-30) }));
+    const lastConversationId = currentChat.type === "locked"
+      ? null
+      : currentChat.conversationId ?? null;
+    const timer = window.setTimeout(() => {
+      void saveStartupSnapshot(currentUserId, safeChats, lastConversationId)
+        .catch((error: unknown) => {
+          console.error("Could not save the cached conversation list:", error);
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [chats, currentChat.conversationId, currentChat.type, currentUserId, isLoggedIn]);
 
   useEffect(() => {
     const expireMutedConversations = () => {
@@ -3906,9 +3967,141 @@ export function App() {
   const realtimeMessageIdentityRef = useRef(currentUserId);
   const realtimeConversationSubscriptionsRef = useRef(new Map<string, () => void>());
   const realtimeSubscriptionIdentityRef = useRef(currentUserId);
+  const syncingConversationsRef = useRef(new Set<string>());
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
+  const syncConversationMessages = useCallback(async (chat: ChatItem) => {
+    const conversationId = chat.conversationId;
+    if (!isLoggedIn || !currentUserId || !conversationId || chat.type === "locked") return;
+
+    const knownMessages = chat.msgs.filter((message) => message.status !== "queued");
+    const fallbackTimestamp = chat.msgs.some((message) => message.status === "queued")
+      ? undefined
+      : chat.lastMessageAt;
+    let afterCursor = getMessageSyncCursor(knownMessages, fallbackTimestamp);
+    const initialRequestIsDelta = afterCursor !== null;
+    const rawMessages: NonNullable<MessageHistoryPage["messages"]> = [];
+    if (syncingConversationsRef.current.has(conversationId)) return;
+    syncingConversationsRef.current.add(conversationId);
+
+    try {
+      for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+        const query = afterCursor
+          ? `?after=${encodeURIComponent(encodeMessageSyncCursor(afterCursor))}`
+          : "";
+        const response = await fetch(
+          `/api/conversations/${encodeURIComponent(conversationId)}/messages${query}`,
+        );
+        if (!response.ok) {
+          throw new Error(`Could not sync messages for conversation ${conversationId} (${response.status}).`);
+        }
+        const page = await response.json() as MessageHistoryPage;
+        if (!Array.isArray(page.messages)) break;
+        rawMessages.push(...page.messages);
+
+        const mappedMessages = page.messages
+          .map((message) => mapHistoryMessage(message, currentUserId))
+          .filter((message): message is ChatMessage => message !== null);
+        if (mappedMessages.length > 0) {
+          setChats((previous) => previous.map((current) => {
+            if (current.conversationId !== conversationId) return current;
+            const existingIds = new Set(current.msgs.map((message) => message.id));
+            const additions = mappedMessages.filter((message) => !existingIds.has(message.id));
+            if (additions.length === 0) return current;
+            const latest = additions.at(-1)!;
+            const focused = isChatPaneVisibleRef.current &&
+              currentChatRef.current?.conversationId === conversationId;
+            return {
+              ...current,
+              last: `${latest.type === "me" ? "You: " : ""}${latest.text}`,
+              lastMessageAt: latest.createdAt,
+              t: latest.createdAt
+                ? formatConversationTimestamp(latest.createdAt, new Date())
+                : current.t,
+              u: focused
+                ? current.u
+                : current.u + additions.filter((message) => message.type === "in").length,
+              msgs: [...current.msgs, ...additions].sort((left, right) =>
+                Date.parse(left.createdAt ?? "") - Date.parse(right.createdAt ?? "")
+              ),
+            };
+          }));
+        }
+
+        if (!initialRequestIsDelta || page.hasMore !== true || typeof page.nextCursor !== "string") break;
+        const decoded = decodeMessageSyncCursor(page.nextCursor);
+        if (!decoded) break;
+        afterCursor = decoded;
+      }
+
+      const cachedPageKey = ["conversation-messages", conversationId, "latest"] as const;
+      queryClient.setQueryData<MessageHistoryPage>(cachedPageKey, (previous) => {
+        if (!previous || rawMessages.length === 0) return previous;
+        const merged = new Map((previous.messages ?? []).map((message) => [message.id, message]));
+        rawMessages.forEach((message) => {
+          if (message.id) merged.set(message.id, message);
+        });
+        return {
+          ...previous,
+          messages: [...merged.values()].sort((left, right) =>
+            Date.parse(left.timestamp ?? "") - Date.parse(right.timestamp ?? "")
+          ),
+        };
+      });
+    } catch (error) {
+      console.error("Could not resync missed conversation messages:", error);
+    } finally {
+      syncingConversationsRef.current.delete(conversationId);
+    }
+  }, [currentUserId, isLoggedIn, queryClient]);
+
+  const syncAllConversationsRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    syncAllConversationsRef.current = () => {
+      void (async () => {
+        for (const chat of chatsRef.current) {
+          if (chat.conversationId) await syncConversationMessages(chat);
+        }
+      })();
+    };
+  }, [syncConversationMessages]);
+
+  useEffect(() => {
+    const resyncWhenActive = () => {
+      if (!navigator.onLine || document.visibilityState === "hidden") return;
+      syncOfflineMessagesRef.current();
+      if (!realtime.isConnectionOpen()) {
+        realtime.reconnect();
+        return;
+      }
+      syncAllConversationsRef.current();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") resyncWhenActive();
+    };
+    window.addEventListener("online", resyncWhenActive);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    let active = true;
+    let removeAppStateListener: (() => void) | undefined;
+    void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) resyncWhenActive();
+    }).then((listener) => {
+      if (active) removeAppStateListener = () => void listener.remove();
+      else void listener.remove();
+    }).catch((error: unknown) => {
+      console.error("Could not register the app-resume sync handler:", error);
+    });
+
+    return () => {
+      active = false;
+      removeAppStateListener?.();
+      window.removeEventListener("online", resyncWhenActive);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
+
   useEffect(() => {
     if (realtimeMessageIdentityRef.current !== currentUserId) {
       realtimeMessageIdentityRef.current = currentUserId;
@@ -3939,6 +4132,12 @@ export function App() {
   const conversationSubscriptionKey = [...new Set(
     chats.map((chat) => chat.conversationId).filter((id): id is string => Boolean(id)),
   )].sort().join("\u0000");
+  useEffect(() => {
+    if (isLoggedIn && realtime.isConnectionOpen()) {
+      syncAllConversationsRef.current();
+    }
+  }, [conversationSubscriptionKey, isLoggedIn]);
+
   useEffect(() => {
     if (realtimeSubscriptionIdentityRef.current !== currentUserId) {
       realtimeSubscriptionIdentityRef.current = currentUserId;
@@ -4000,6 +4199,10 @@ export function App() {
   // Realtime Subscriptions (Chat, Typing, Reactions, Calls, Presence, Stories, Workspace)
   useEffect(() => {
     if (!isLoggedIn) return;
+
+    const unsubConnection = realtime.subscribe("connection:ack", () => {
+      syncAllConversationsRef.current();
+    });
 
     // 1. Realtime Chat Messages
     const unsubMsg = realtime.subscribe("chat:message", (msg: any) => {
@@ -4887,6 +5090,7 @@ export function App() {
     });
 
     return () => {
+      unsubConnection();
       unsubMsg();
       unsubEdit();
       unsubDelete();
@@ -6047,9 +6251,49 @@ export function App() {
     });
 
     if (isOffline) {
-      if (audioBlob || imageFile || documentFile) {
+      if (
+        audioBlob ||
+        imageFile ||
+        documentFile ||
+        messageFields.image ||
+        messageFields.doc ||
+        messageFields.audioUrl ||
+        messageFields.contact
+      ) {
         removeUnsentMessage();
-        showToast("Connect to the internet before sending an attachment.");
+        showToast("Connect to the internet before sending attachments or shared contacts.");
+        return;
+      }
+      if (!currentUserId || (!currentChat.conversationId && !peerUserId)) {
+        removeUnsentMessage();
+        showToast("This message cannot be queued until the conversation is linked to an account.");
+        return;
+      }
+      try {
+        await enqueueMessage({
+          messageId: newMsg.id,
+          userId: currentUserId,
+          localChatId: currentChat.id,
+          ...(currentChat.conversationId ? { conversationId: currentChat.conversationId } : {}),
+          ...(peerUserId ? { peerUserId } : {}),
+          ...(peerUsername ? { peerUsername } : {}),
+          conversationName: currentChat.nick || currentChat.n,
+          conversationType: currentChat.type === "group" ||
+            (currentChat.type === "locked" && currentChat.unlockedType === "group")
+            ? "group"
+            : "direct",
+          senderName: userProfile.name,
+          senderUsername: userProfile.user.replace(/^@/, ""),
+          senderAvatar: userProfile.avatar || userProfile.name[0] || "",
+          text: newMsg.text,
+          createdAt: newMsg.createdAt ?? sentAt,
+          ...(newMsg.pollData ? { pollData: newMsg.pollData } : {}),
+          ...(newMsg.linkPreviewDisabled ? { linkPreviewDisabled: true } : {}),
+        });
+      } catch (error) {
+        removeUnsentMessage();
+        console.error("Could not save an offline message to the outbox:", error);
+        showToast("This message could not be saved for offline delivery.");
         return;
       }
       setDismissedComposerLinkUrl(null);
@@ -6348,25 +6592,150 @@ export function App() {
     }, shouldBlock, chat);
   };
 
-  const handleSyncOfflineMessages = () => {
-    let count = 0;
-    setChats((prev) =>
-      prev.map((c) => {
-        const msgs = c.msgs.map((m) => {
-          if (m.status === "queued") {
-            count++;
-            return { ...m, status: "sent" as const };
+  const handleSyncOfflineMessages = useCallback(async () => {
+    if (!currentUserId || !navigator.onLine || offlineFlushInProgressRef.current) return;
+    offlineFlushInProgressRef.current = true;
+    let sentCount = 0;
+
+    try {
+      const queuedMessages = await getQueuedMessages(currentUserId);
+      for (const queued of queuedMessages) {
+        if (!navigator.onLine) break;
+        let conversationId = queued.conversationId;
+
+        if (!conversationId) {
+          if (!queued.peerUserId) {
+            throw new Error("An offline conversation is missing its account link.");
           }
-          return m;
+          const createResponse = await fetch("/api/conversations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: queued.conversationName,
+              type: "direct",
+              peerUserId: queued.peerUserId,
+            }),
+          });
+          const created = await createResponse.json() as {
+            conversation?: { id?: string };
+            error?: { message?: string };
+            message?: string;
+          };
+          if (!createResponse.ok || typeof created.conversation?.id !== "string") {
+            throw new Error(created.error?.message || created.message || "Could not open the queued conversation.");
+          }
+          conversationId = created.conversation.id;
+          await enqueueMessage({ ...queued, conversationId });
+          setChats((previous) => previous.map((chat) =>
+            chat.id === queued.localChatId
+              ? { ...chat, conversationId, peerUserId: queued.peerUserId }
+              : chat
+          ));
+        }
+
+        const metadata = {
+          ...(queued.pollData ? {
+            poll: {
+              question: queued.pollData.question,
+              options: queued.pollData.options.map(({ id, text }) => ({ id, text })),
+              multipleAnswers: Boolean(queued.pollData.multiple),
+            },
+          } : {}),
+          ...(queued.linkPreviewDisabled ? { linkPreviewDisabled: true } : {}),
+        };
+        const response = await fetch(
+          `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: queued.messageId,
+              idempotencyKey: queued.messageId,
+              text: queued.text,
+              ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+            }),
+          },
+        );
+        if (!response.ok) {
+          const result = await response.json() as { error?: { message?: string }; message?: string };
+          throw new Error(result.error?.message || result.message || "A queued message could not be sent.");
+        }
+
+        await removeQueuedMessage(queued.messageId);
+        const sentMessage: ChatMessage = {
+          id: queued.messageId,
+          type: queued.pollData ? "poll" : "me",
+          text: queued.text,
+          time: formatConversationTimestamp(queued.createdAt, new Date()),
+          createdAt: queued.createdAt,
+          status: "sent",
+          ...(queued.pollData ? { pollData: queued.pollData } : {}),
+          ...(queued.linkPreviewDisabled ? { linkPreviewDisabled: true } : {}),
+        };
+        setChats((previous) => {
+          const index = previous.findIndex((chat) =>
+            chat.id === queued.localChatId || chat.conversationId === conversationId
+          );
+          if (index < 0) return previous;
+          const chat = previous[index]!;
+          const messages = chat.msgs.some((message) => message.id === queued.messageId)
+            ? chat.msgs.map((message) => message.id === queued.messageId ? sentMessage : message)
+            : [...chat.msgs, sentMessage];
+          const updated = {
+            ...chat,
+            conversationId,
+            peerUserId: queued.peerUserId ?? chat.peerUserId,
+            peerUsername: queued.peerUsername ?? chat.peerUsername,
+            last: `You: ${queued.text}`,
+            lastMessageAt: queued.createdAt,
+            t: formatConversationTimestamp(queued.createdAt, new Date()),
+            msgs: messages.sort((left, right) =>
+              Date.parse(left.createdAt ?? "") - Date.parse(right.createdAt ?? "")
+            ),
+          };
+          return [updated, ...previous.slice(0, index), ...previous.slice(index + 1)];
         });
-        return { ...c, msgs };
-      })
-    );
-    if (count > 0) {
-      soundFx.playSent();
-      showToast(`${count} queued message${count > 1 ? "s" : ""} sent`);
+        realtime.send("chat:message", {
+          id: queued.messageId,
+          conversationId,
+          conversationType: queued.conversationType,
+          targetUserId: queued.peerUserId,
+          targetUsername: queued.peerUsername,
+          senderId: currentUserId,
+          sender: queued.senderName,
+          senderName: queued.senderName,
+          senderUsername: queued.senderUsername,
+          senderAvatar: queued.senderAvatar,
+          text: queued.text,
+          ...(queued.pollData ? { pollData: queued.pollData } : {}),
+          ...(queued.linkPreviewDisabled ? { linkPreviewDisabled: true } : {}),
+        }, conversationId);
+        sentCount += 1;
+      }
+    } catch (error) {
+      console.error("Could not deliver the offline message queue:", error);
+      showToast(error instanceof Error ? error.message : "Some queued messages could not be sent.");
+    } finally {
+      offlineFlushInProgressRef.current = false;
     }
-  };
+
+    if (sentCount > 0) {
+      soundFx.playSent();
+      showToast(`${sentCount} queued message${sentCount > 1 ? "s" : ""} sent`);
+    }
+  }, [currentUserId, fetch, showToast]);
+
+  useEffect(() => {
+    syncOfflineMessagesRef.current = () => {
+      void handleSyncOfflineMessages();
+    };
+  }, [handleSyncOfflineMessages]);
+
+  useEffect(() => {
+    if (isLoggedIn && currentUserId && !isOffline) {
+      void handleSyncOfflineMessages();
+    }
+  }, [currentUserId, handleSyncOfflineMessages, isLoggedIn, isOffline]);
 
   const startEditingMessage = (message: ChatMessage) => {
     if (
@@ -11194,18 +11563,20 @@ export function App() {
                     </button>
                   )}
                 </div>
-                <WorkspaceNotesEditor
-                  key={workspaceId ?? "local"}
-                  ref={notesEditorRef}
-                  workspaceId={workspaceId}
-                  initialNotes={wsNotes}
-                  onContentChange={setWsNotes}
-                  onTasksChange={handleNotesTasksChange}
-                  onCopy={() => {
-                    showToast("Rich notes copied to clipboard");
-                    soundFx.playSent();
-                  }}
-                />
+                <React.Suspense fallback={<div className="route-skeleton" aria-label="Loading notes" />}>
+                  <WorkspaceNotesEditor
+                    key={workspaceId ?? "local"}
+                    ref={notesEditorRef}
+                    workspaceId={workspaceId}
+                    initialNotes={wsNotes}
+                    onContentChange={setWsNotes}
+                    onTasksChange={handleNotesTasksChange}
+                    onCopy={() => {
+                      showToast("Rich notes copied to clipboard");
+                      soundFx.playSent();
+                    }}
+                  />
+                </React.Suspense>
                 {!hasVisibleNotes(wsNotes) && (
                   <div className="notes-quick-start">
                     <span>Quick start</span>
@@ -11332,24 +11703,26 @@ export function App() {
         )}
 
         {activeTab === "games" && (
-          <GameZone
-            currentUserId={currentUserId}
-            users={gameZoneUsers}
-            searchUsers={searchGameZoneUsers}
-            invitations={gameInvitations}
-            game={ticTacToeGame}
-            score={ticTacToeScore}
-            inviteStatuses={gameInviteStatuses}
-            isOnline={(user) =>
-              isContactOnline(user.id) ||
-              isContactOnline(user.username) ||
-              isContactOnline(user.displayName)
-            }
-            onInvite={handleGameInvite}
-            onPlayAgain={handleGameInvite}
-            onRespond={handleGameInviteResponse}
-            onMove={handleTicTacToeMove}
-          />
+          <React.Suspense fallback={<div className="route-skeleton" aria-label="Loading games" />}>
+            <GameZone
+              currentUserId={currentUserId}
+              users={gameZoneUsers}
+              searchUsers={searchGameZoneUsers}
+              invitations={gameInvitations}
+              game={ticTacToeGame}
+              score={ticTacToeScore}
+              inviteStatuses={gameInviteStatuses}
+              isOnline={(user) =>
+                isContactOnline(user.id) ||
+                isContactOnline(user.username) ||
+                isContactOnline(user.displayName)
+              }
+              onInvite={handleGameInvite}
+              onPlayAgain={handleGameInvite}
+              onRespond={handleGameInviteResponse}
+              onMove={handleTicTacToeMove}
+            />
+          </React.Suspense>
         )}
 
         {/* --- Settings Page --- */}
@@ -11710,7 +12083,9 @@ export function App() {
                       </button>
                     </div>
 
-                    <PushNotificationSettings />
+                    <React.Suspense fallback={<div className="settings-inline-loading" aria-hidden="true" />}>
+                      <PushNotificationSettings />
+                    </React.Suspense>
                   </div>
                 </>
               )}
@@ -13664,37 +14039,39 @@ export function App() {
       )}
 
       {activeCall && !activeCall.resumePending && (
-        <CallModal
-          isOpen
-          callId={activeCall.callId}
-          currentUserId={currentUserId ?? ""}
-          isInitiator={activeCall.isInitiator}
-          isAccepted={activeCall.status === "connected"}
-          initialDuration={activeCall.duration}
-          onHangup={() => endActiveCall(false)}
-          peerName={activeCall.name}
-          peerAvatar={activeCall.peerAvatar}
-          isVideo={activeCall.type === "video"}
-          participants={callParticipants}
-          availableContacts={platformUsers
-            .filter((user): user is PlatformUser & { id: string } =>
-              Boolean(
-                user.id &&
-                user.id !== currentUserId &&
-                (isConnectedWith(user.displayName) || isConnectedWith(user.username))
+        <React.Suspense fallback={null}>
+          <CallModal
+            isOpen
+            callId={activeCall.callId}
+            currentUserId={currentUserId ?? ""}
+            isInitiator={activeCall.isInitiator}
+            isAccepted={activeCall.status === "connected"}
+            initialDuration={activeCall.duration}
+            onHangup={() => endActiveCall(false)}
+            peerName={activeCall.name}
+            peerAvatar={activeCall.peerAvatar}
+            isVideo={activeCall.type === "video"}
+            participants={callParticipants}
+            availableContacts={platformUsers
+              .filter((user): user is PlatformUser & { id: string } =>
+                Boolean(
+                  user.id &&
+                  user.id !== currentUserId &&
+                  (isConnectedWith(user.displayName) || isConnectedWith(user.username))
+                )
               )
-            )
-            .map((user): Conversation => ({
-              id: user.id,
-              type: "direct",
-              name: user.displayName,
-              avatar: user.avatar || "",
-              peerUserId: user.id,
-              peerUsername: user.username,
-              isOnline: isContactOnline(user.username) || isContactOnline(user.displayName),
-              unreadCount: 0,
-            }))}
-        />
+              .map((user): Conversation => ({
+                id: user.id,
+                type: "direct",
+                name: user.displayName,
+                avatar: user.avatar || "",
+                peerUserId: user.id,
+                peerUsername: user.username,
+                isOnline: isContactOnline(user.username) || isContactOnline(user.displayName),
+                unreadCount: 0,
+              }))}
+          />
+        </React.Suspense>
       )}
 
       {/* ===== Create Dynamic Custom Poll Modal ===== */}
@@ -14060,35 +14437,41 @@ export function App() {
       })()}
 
       {/* ===== QR Code Modal Sheet ===== */}
-      <QrModal
-        isOpen={qrModalOpen}
-        onClose={() => setQrModalOpen(false)}
-        currentUser={{
-          id: currentUserId || userProfile.user.replace(/^@/, "").toLowerCase(),
-          username: userProfile.user.replace(/^@/, "").toLowerCase(),
-          displayName: userProfile.name,
-          avatar: userProfile.avatar || userProfile.name[0] || "U",
-          email: userProfile.email,
-        }}
-        onScannedUser={async (username) => {
-          if (normalizeConnectionIdentity(username) === normalizeConnectionIdentity(userProfile.user)) {
-            throw new Error("You scanned your own profile QR code.");
-          }
-          const result = await handleSendConnectionRequest(username);
-          if (result === "connected") return `Already connected with @${username}.`;
-          if (result === "requested") return `Connection request sent to @${username}.`;
-          throw new Error(`Could not send a connection request to @${username}.`);
-        }}
-      />
+      {qrModalOpen && (
+        <React.Suspense fallback={null}>
+          <QrModal
+            isOpen
+            onClose={() => setQrModalOpen(false)}
+            currentUser={{
+              id: currentUserId || userProfile.user.replace(/^@/, "").toLowerCase(),
+              username: userProfile.user.replace(/^@/, "").toLowerCase(),
+              displayName: userProfile.name,
+              avatar: userProfile.avatar || userProfile.name[0] || "U",
+              email: userProfile.email,
+            }}
+            onScannedUser={async (username) => {
+              if (normalizeConnectionIdentity(username) === normalizeConnectionIdentity(userProfile.user)) {
+                throw new Error("You scanned your own profile QR code.");
+              }
+              const result = await handleSendConnectionRequest(username);
+              if (result === "connected") return `Already connected with @${username}.`;
+              if (result === "requested") return `Connection request sent to @${username}.`;
+              throw new Error(`Could not send a connection request to @${username}.`);
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {/* ===== Create New Story Modal Sheet ===== */}
       {newStoryModalOpen && (
-        <StoryEditor
-          userId={currentUserId}
-          onClose={() => setNewStoryModalOpen(false)}
-          onPublish={publishStorySlides}
-          onToast={showToast}
-        />
+        <React.Suspense fallback={null}>
+          <StoryEditor
+            userId={currentUserId}
+            onClose={() => setNewStoryModalOpen(false)}
+            onPublish={publishStorySlides}
+            onToast={showToast}
+          />
+        </React.Suspense>
       )}
       {/* ===== Instagram-Style Story Activity & Viewers Sheet ===== */}
       {storyActivityModalOpen && activeStoryViewer && (
@@ -14868,6 +15251,18 @@ export function App() {
       <div className={`toast glass ${toastText ? "show" : ""}`} role="status">
         {toastText}
       </div>
+      {appUpdateAvailable && (
+        <div className="app-update-toast glass" role="status">
+          <span>Update available</span>
+          <button
+            type="button"
+            className="btn pri"
+            onClick={() => window.dispatchEvent(new Event("connectsphere:apply-update"))}
+          >
+            Tap to refresh
+          </button>
+        </div>
+      )}
     </div>
   );
 }

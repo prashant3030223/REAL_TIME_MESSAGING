@@ -76,6 +76,7 @@ class RealtimeClient {
   private channel: BroadcastChannel | null = null;
   private listeners = new Map<string, Set<EventHandler>>();
   private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
   private isConnected = false;
   private currentUser: User | null = null;
   private socketUserId: string | null = null;
@@ -173,6 +174,7 @@ class RealtimeClient {
       socket.onopen = () => {
         if (this.ws !== socket) return;
         this.isConnected = true;
+        this.reconnectAttempts = 0;
         this.resolveConnectionWaiters();
         if (this.reconnectTimer) {
           clearTimeout(this.reconnectTimer);
@@ -307,6 +309,7 @@ class RealtimeClient {
 
   public reconnect() {
     if (!this.currentUser) return;
+    if (this.isConnectionOpen()) return;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -333,11 +336,14 @@ class RealtimeClient {
   }
 
   private scheduleReconnect() {
-    if (this.reconnectTimer) return;
+    if (this.reconnectTimer !== null) return;
+    const exponentialDelay = Math.min(30_000, 1_000 * (2 ** Math.min(this.reconnectAttempts, 5)));
+    const delay = Math.min(30_000, exponentialDelay + Math.floor(Math.random() * 1_000));
+    this.reconnectAttempts += 1;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, 3000);
+    }, delay);
   }
 
   public subscribe(type: RealtimeEventType | string, handler: EventHandler): () => void {

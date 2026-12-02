@@ -16,7 +16,7 @@ workflows:
           npm ci
           npm run typecheck
           npm test
-          npm run build:mobile
+          NODE_OPTIONS=--experimental-strip-types npm run build:mobile
       - name: Configure Android SDK location
         script: |
           echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/android/local.properties"
@@ -49,7 +49,7 @@ workflows:
           npm ci
           npm run typecheck
           npm test
-          npm run build:mobile
+          NODE_OPTIONS=--experimental-strip-types npm run build:mobile
       - name: Configure iOS signing profiles
         script: xcode-project use-profiles
       - name: Set iOS build number

@@ -781,6 +781,12 @@ export function App() {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [isSavingAvatar, setIsSavingAvatar] = useState(false);
   const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
+  const [profileAvatarPickerOpen, setProfileAvatarPickerOpen] = useState(false);
+  useEffect(() => {
+    if (!settingsDetailOpen || settingsSection !== "profile") {
+      setProfileAvatarPickerOpen(false);
+    }
+  }, [settingsDetailOpen, settingsSection]);
 
   // Authentication State
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => getStored("cs_logged_in", true));
@@ -1157,6 +1163,7 @@ export function App() {
     try {
       const avatar = await createCompressedProfileAvatar(file);
       await persistProfileAvatar(avatar);
+      setProfileAvatarPickerOpen(false);
       showToast("Custom avatar uploaded and saved.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not upload your avatar.";
@@ -1174,6 +1181,7 @@ export function App() {
       const avatar = MEMOJI_AVATARS[index];
       if (!avatar) throw new Error("That avatar is no longer available.");
       await persistProfileAvatar(avatar.url, index);
+      setProfileAvatarPickerOpen(false);
       showToast("Avatar updated.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not update your avatar.";
@@ -10985,11 +10993,20 @@ export function App() {
                 <>
                   <h2 style={{ fontSize: 22, marginBottom: 12 }}>Profile and account</h2>
                   <div className="cardx idc">
-                    <div
-                      className="mav"
+                    <button
+                      type="button"
+                      className="mav profile-avatar-trigger"
                       style={{
                         background: userProfile.avatar ? "transparent" : `linear-gradient(135deg, ${AVATAR_GRADIENTS[userProfile.avatarIndex]})`,
                       }}
+                      onClick={() => {
+                        setAvatarUploadError(null);
+                        setProfileAvatarPickerOpen((open) => !open);
+                      }}
+                      aria-label="Choose profile photo"
+                      aria-expanded={profileAvatarPickerOpen}
+                      aria-controls="profile-avatar-picker"
+                      title="Change profile photo"
                     >
                       {userProfile.avatar ? (
                         <img className="profile-custom-avatar" src={getSafeAvatar(userProfile.avatar, userProfile.name)} alt="" />
@@ -11005,7 +11022,7 @@ export function App() {
                         className="dot"
                         style={{ background: STATUS_LIST[userProfile.statusIndex]?.[1] ?? "#34c98b" }}
                       />
-                    </div>
+                    </button>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <b style={{ fontSize: 19 }}>{userProfile.name}</b>
                       <small style={{ display: "block", color: "var(--mut)", margin: "2px 0 6px" }}>
@@ -11032,48 +11049,52 @@ export function App() {
 
 
 
-                  <h3 className="h3">Choose your avatar</h3>
-                  <div className="cardx" style={{ padding: "0 14px" }}>
-                    <div className="mg">
-                      <input
-                        ref={avatarInputRef}
-                        type="file"
-                        accept="image/*"
-                        hidden
-                        onChange={(event) => void handleCustomAvatarUpload(event)}
-                      />
-                      <button
-                        className="mt up"
-                        disabled={isSavingAvatar}
-                        onClick={() => avatarInputRef.current?.click()}
-                        aria-label="Upload custom avatar photo"
-                        title="Upload custom avatar photo"
-                      >
-                        {isSavingAvatar ? "…" : "＋"}
-                      </button>
-                      {MEMOJI_AVATARS.map((avatar, i) => (
+                  {profileAvatarPickerOpen && (
+                    <section id="profile-avatar-picker" className="profile-avatar-picker" aria-label="Choose your avatar">
+                      <h3 className="h3">Choose your avatar</h3>
+                      <div className="cardx" style={{ padding: "0 14px" }}>
+                        <div className="mg">
+                          <input
+                            ref={avatarInputRef}
+                            type="file"
+                            accept="image/*"
+                            hidden
+                            onChange={(event) => void handleCustomAvatarUpload(event)}
+                          />
+                          <button
+                            className="mt up"
+                            disabled={isSavingAvatar}
+                            onClick={() => avatarInputRef.current?.click()}
+                            aria-label="Upload custom avatar photo"
+                            title="Upload custom avatar photo"
+                          >
+                            {isSavingAvatar ? "…" : "＋"}
+                          </button>
+                          {MEMOJI_AVATARS.map((avatar, i) => (
+                            <button
+                              key={avatar.id}
+                              className={`mt ${getSafeAvatar(userProfile.avatar, userProfile.name) === avatar.url ? "sel" : ""}`}
+                              disabled={isSavingAvatar}
+                              onClick={() => void handlePresetAvatarSelect(i)}
+                              aria-label={avatar.label}
+                              title={avatar.label}
+                            >
+                              <img src={avatar.url} alt="" />
+                            </button>
+                          ))}
+                        </div>
                         <button
-                          key={avatar.id}
-                          className={`mt ${getSafeAvatar(userProfile.avatar, userProfile.name) === avatar.url ? "sel" : ""}`}
+                          type="button"
+                          className="avatar-upload-cta"
                           disabled={isSavingAvatar}
-                          onClick={() => void handlePresetAvatarSelect(i)}
-                          aria-label={avatar.label}
-                          title={avatar.label}
+                          onClick={() => avatarInputRef.current?.click()}
                         >
-                          <img src={avatar.url} alt="" />
+                          {isSavingAvatar ? "Saving custom avatar…" : "Upload custom avatar"}
                         </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      className="avatar-upload-cta"
-                      disabled={isSavingAvatar}
-                      onClick={() => avatarInputRef.current?.click()}
-                    >
-                      {isSavingAvatar ? "Saving custom avatar…" : "Upload custom avatar"}
-                    </button>
-                    {avatarUploadError && <p className="avatar-upload-error" role="alert">{avatarUploadError}</p>}
-                  </div>
+                        {avatarUploadError && <p className="avatar-upload-error" role="alert">{avatarUploadError}</p>}
+                      </div>
+                    </section>
+                  )}
 
                   <h3 className="h3">Account credentials</h3>
                   <div className="cardx">

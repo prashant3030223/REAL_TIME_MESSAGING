@@ -3566,6 +3566,17 @@ html.rm * {
   border: 3px solid var(--acc);
 }
 
+.profile-avatar-trigger {
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
+.profile-avatar-trigger:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 3px;
+}
+
 .mav svg,
 .mt svg {
   width: 62%;

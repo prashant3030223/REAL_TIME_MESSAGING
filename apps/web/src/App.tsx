@@ -8169,18 +8169,21 @@ export function App() {
 
   if (isAuthChecking) {
     return (
-      <main
-        role="status"
-        aria-live="polite"
-        style={{
-          minHeight: "100dvh",
-          display: "grid",
-          placeItems: "center",
-          background: "#070d12",
-          color: "#f2f5f7",
-        }}
-      >
-        Checking your session…
+      <main className="auth-signin-transition" role="status" aria-live="polite">
+        <div className="auth-signin-card">
+          <div className="auth-signin-visual" aria-hidden="true">
+            <span className="auth-signin-orbit auth-signin-orbit-outer" />
+            <span className="auth-signin-orbit auth-signin-orbit-inner" />
+            <div className="auth-signin-logo">
+              <img src="/icon.svg" alt="" />
+            </div>
+          </div>
+          <strong>Checking your session</strong>
+          <p>Getting Connect Sphere ready</p>
+          <div className="auth-signin-progress" aria-hidden="true">
+            <span />
+          </div>
+        </div>
       </main>
     );
   }

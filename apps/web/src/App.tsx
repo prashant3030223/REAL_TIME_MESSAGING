@@ -1569,6 +1569,8 @@ export function App() {
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
   const storyVideoAdvanceRef = useRef<string | null>(null);
   const storyVideoStartedRef = useRef<string | null>(null);
+  const [storyVideoReadyKey, setStoryVideoReadyKey] = useState<string | null>(null);
+  const [storyVideoFailedKey, setStoryVideoFailedKey] = useState<string | null>(null);
   const storyViewerOpenedAtRef = useRef(0);
   const storyAudioRef = useRef<HTMLAudioElement | null>(null);
   const storyAudioSlideIdRef = useRef<string | null>(null);
@@ -4093,6 +4095,12 @@ export function App() {
     // 10. Realtime Stories
     const unsubStoryPost = realtime.subscribe("story:post", (payload: any) => {
       if (typeof payload?.author !== "string" || !payload.story) return;
+      if (typeof payload.playbackUrl === "string" && typeof payload.story.id === "string") {
+        setStoryPlaybackUrls((previous) => ({
+          ...previous,
+          [payload.story.id]: payload.playbackUrl,
+        }));
+      }
       const author = payload.author.trim();
       const authorId = typeof payload.authorId === "string" ? payload.authorId : undefined;
       const authorUsername = typeof payload.authorUsername === "string" ? payload.authorUsername : undefined;
@@ -4872,6 +4880,8 @@ export function App() {
     storyViewerOpenedAtRef.current = Date.now();
     storyVideoStartedRef.current = null;
     storyVideoAdvanceRef.current = null;
+    setStoryVideoReadyKey(null);
+    setStoryVideoFailedKey(null);
     setActiveStoryViewer({ userIndex, slideIndex: 0, progress: 0, paused: false });
   };
 
@@ -4885,6 +4895,8 @@ export function App() {
   useEffect(() => {
     storyVideoAdvanceRef.current = null;
     storyVideoStartedRef.current = null;
+    setStoryVideoReadyKey(null);
+    setStoryVideoFailedKey(null);
   }, [
     activeStoryViewer?.userIndex,
     activeStoryViewer?.slideIndex,
@@ -13983,17 +13995,30 @@ export function App() {
                         autoPlay
                         playsInline
                         muted={storyMuted}
+                        onLoadStart={() => {
+                          setStoryVideoReadyKey((current) => current === storySlideKey ? null : current);
+                          setStoryVideoFailedKey((current) => current === storySlideKey ? null : current);
+                        }}
+                        onCanPlay={() => setStoryVideoReadyKey(storySlideKey)}
                         onPlaying={() => {
                           storyVideoStartedRef.current = storySlideKey;
+                          setStoryVideoReadyKey(storySlideKey);
+                        }}
+                        onWaiting={() => {
+                          setStoryVideoReadyKey((current) => current === storySlideKey ? null : current);
                         }}
                         onError={() => {
-                          if (!s.id || !storyPlaybackUrls[s.id]) return;
+                          setStoryVideoReadyKey((current) => current === storySlideKey ? null : current);
                           const failedSlideId = s.id;
-                          setStoryPlaybackUrls((previous) => {
-                            const next = { ...previous };
-                            delete next[failedSlideId];
-                            return next;
-                          });
+                          if (failedSlideId && storyPlaybackUrls[failedSlideId]) {
+                            setStoryPlaybackUrls((previous) => {
+                              const next = { ...previous };
+                              delete next[failedSlideId];
+                              return next;
+                            });
+                            return;
+                          }
+                          setStoryVideoFailedKey(storySlideKey);
                         }}
                         onTimeUpdate={(event) => {
                           if (storyVideoStartedRef.current !== storySlideKey) return;
@@ -14028,6 +14053,18 @@ export function App() {
                           filter: getStoryPhotoFilter(s.filter, s.adjustments),
                         }}
                       />
+                    )}
+                    {s.video && storyVideoReadyKey !== storySlideKey && (
+                      <div className="story-media-loader" role="status" aria-live="polite">
+                        {storyVideoFailedKey === storySlideKey ? (
+                          <span className="story-media-error">Could not load this story</span>
+                        ) : (
+                          <>
+                            <span className="story-loading-spinner" aria-hidden="true" />
+                            <span>Loading story</span>
+                          </>
+                        )}
+                      </div>
                     )}
                     {s.drawing && (
                       <img

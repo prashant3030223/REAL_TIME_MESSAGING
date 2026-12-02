@@ -18,6 +18,7 @@ import { persistMessageReaction } from "./messageReactions.js";
 import {
   createR2AttachmentStorage,
   deleteR2Attachments,
+  getR2StoryVideoKey,
 } from "./objectStorage.js";
 import type { R2AttachmentStorage } from "./objectStorage.js";
 import type { PushNotificationPayload } from "./push.js";
@@ -2578,6 +2579,30 @@ export function createRealtimeGateway(
                  )`,
               [client.userId, audience],
             );
+            const videoUrl = story.content["video"];
+            const videoMatch = typeof videoUrl === "string"
+              ? /^\/api\/stories\/media\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/i.exec(videoUrl)
+              : null;
+            const mediaOwnerId = videoMatch?.[1];
+            const mediaId = videoMatch?.[2];
+            let playbackUrl: string | undefined;
+            if (
+              mediaOwnerId?.toLowerCase() === client.userId.toLowerCase() &&
+              mediaId &&
+              z.string().uuid().safeParse(mediaId).success
+            ) {
+              try {
+                playbackUrl = await attachmentStorage.getPresignedObjectUrl(
+                  getR2StoryVideoKey(client.userId, mediaId),
+                  5 * 60,
+                );
+              } catch (error) {
+                logger.warn({
+                  storyId: storyId.data,
+                  errorName: error instanceof Error ? error.name : "UnknownError",
+                }, "Could not pre-sign realtime story video");
+              }
+            }
             sendToUsers(new Set(recipients.rows.map((recipient) => recipient.id)), {
               ...msg,
               payload: {
@@ -2585,6 +2610,7 @@ export function createRealtimeGateway(
                 authorId: client.userId,
                 authorUsername: story.username,
                 story: { ...story.content, id: storyId.data },
+                ...(playbackUrl ? { playbackUrl } : {}),
               },
             });
             break;

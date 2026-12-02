@@ -11,11 +11,13 @@ import { createApp } from "../../apps/api/src/app.js";
 import { createRealtimeGateway, type RealtimeMessage } from "../../apps/api/src/realtime.js";
 import { SESSION_COOKIE_NAME } from "../../apps/api/src/auth.js";
 import type { PushNotificationPayload } from "../../apps/api/src/push.js";
+import type { R2AttachmentStorage } from "../../apps/api/src/objectStorage.js";
 
 async function withRealtimeServer(
   run: (wsUrl: string) => Promise<void>,
   database?: Pool,
   notifyPushToUser?: (userId: string, payload: PushNotificationPayload) => Promise<void>,
+  attachmentStorage?: R2AttachmentStorage,
 ) {
   const logger = pino({ enabled: false });
   let gateway: ReturnType<typeof createRealtimeGateway>;
@@ -25,7 +27,7 @@ async function withRealtimeServer(
     notifyMessageReaction: (payload) => gateway.broadcastMessageReaction(payload),
   });
   const server = createServer(app);
-  gateway = createRealtimeGateway(server, logger, database, undefined, notifyPushToUser);
+  gateway = createRealtimeGateway(server, logger, database, attachmentStorage, notifyPushToUser);
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -149,6 +151,98 @@ test("WebSocket clients receive connection:ack and presence updates", async () =
     assert.ok(!offlinePresence.payload.onlineUsers.some((u: any) => u.userId === "user-sarah"));
     c2.ws.close();
   });
+});
+
+test("realtime story posts include a signed video URL for recipients", async () => {
+  const ownerId = "00000000-0000-4000-8000-000000000101";
+  const recipientId = "00000000-0000-4000-8000-000000000102";
+  const storyId = "00000000-0000-4000-8000-000000000103";
+  const mediaId = "00000000-0000-4000-8000-000000000104";
+  const videoPath = `/api/stories/media/${ownerId}/${mediaId}`;
+  const tokenUsers = new Map<string, string>();
+  const makeToken = (userId: string) => {
+    const token = randomBytes(32).toString("base64url");
+    tokenUsers.set(createHash("sha256").update(token).digest("hex"), userId);
+    return token;
+  };
+  const database = {
+    query: async (sql: string, values: unknown[] = []) => {
+      if (sql.includes("SELECT user_id FROM app_sessions")) {
+        const userId = tokenUsers.get((values[0] as Buffer).toString("hex"));
+        return { rows: userId ? [{ user_id: userId }] : [] };
+      }
+      if (sql.includes("SELECT username, display_name, avatar, phone FROM app_users")) {
+        const userId = String(values[0]);
+        return {
+          rows: [{
+            username: userId === ownerId ? "story-owner" : "story-recipient",
+            display_name: userId === ownerId ? "Story Owner" : "Story Recipient",
+            avatar: null,
+            phone: null,
+          }],
+        };
+      }
+      if (sql.includes("SELECT story.content, user_profile.display_name")) {
+        assert.deepEqual(values, [storyId, ownerId]);
+        return {
+          rows: [{
+            content: { audience: "connections", video: videoPath },
+            displayName: "Story Owner",
+            username: "story-owner",
+          }],
+        };
+      }
+      if (sql.includes("FROM app_user_connections connection")) {
+        return { rows: [{ id: recipientId }] };
+      }
+      throw new Error(`Unexpected realtime story test query: ${sql}`);
+    },
+  } as unknown as Pool;
+  const presignedRequests: Array<{ key: string; expiresInSeconds: number }> = [];
+  const attachmentStorage: R2AttachmentStorage = {
+    async uploadObject() {},
+    async headObject() {
+      throw new Error("Unexpected object metadata request");
+    },
+    async getObject() {
+      throw new Error("Unexpected object download");
+    },
+    async getPresignedObjectUrl(key, expiresInSeconds) {
+      presignedRequests.push({ key, expiresInSeconds });
+      return "https://r2.example.test/story-video?signature=test";
+    },
+    async deleteObject() {},
+  };
+
+  await withRealtimeServer(async (wsUrl) => {
+    const owner = createConnectedClient(wsUrl, makeToken(ownerId));
+    const recipient = createConnectedClient(wsUrl, makeToken(recipientId));
+    await Promise.all([owner.openPromise, recipient.openPromise]);
+    await owner.waitFor((message) =>
+      message.type === "presence:update" &&
+      [ownerId, recipientId].every((userId) =>
+        message.payload.onlineUsers.some((user: any) => user.userId === userId)
+      )
+    );
+
+    const storyPost = recipient.waitFor((message) =>
+      message.type === "story:post" && message.payload.story.id === storyId
+    );
+    owner.ws.send(JSON.stringify({
+      type: "story:post",
+      payload: { story: { id: storyId } },
+    }));
+
+    const received = await storyPost;
+    assert.equal(received.payload.story.video, videoPath);
+    assert.equal(received.payload.playbackUrl, "https://r2.example.test/story-video?signature=test");
+    assert.deepEqual(presignedRequests, [{
+      key: `stories/${ownerId}/${mediaId}`,
+      expiresInSeconds: 5 * 60,
+    }]);
+    owner.ws.close();
+    recipient.ws.close();
+  }, database, undefined, attachmentStorage);
 });
 
 test("profile updates refresh the avatar shared through online presence", async () => {

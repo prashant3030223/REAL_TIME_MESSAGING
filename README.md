@@ -5,7 +5,7 @@
 <h1 align="center">ConnectSphere</h1>
 
 <p align="center">
-  Real-time messaging, voice and video calls, and shared collaboration spaces.
+  Real-time messaging, voice and video calls, and shared collaboration spaces.  
 </p>
 
 <p align="center">

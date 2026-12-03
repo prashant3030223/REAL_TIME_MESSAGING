@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Virtuoso } from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { ChevronDown, Clock3, Copy, Download, Eye, MessageCircle, Phone, PhoneOff, Plus, Send, SkipForward, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
@@ -3455,12 +3455,12 @@ export function App() {
   // Messages Container Ref for auto-scroll
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
+  const messagesVirtuosoRef = useRef<VirtuosoHandle | null>(null);
   const [messagesScrollParent, setMessagesScrollParent] = useState<HTMLDivElement | null>(null);
   const setMessagesScrollElement = useCallback((element: HTMLDivElement | null) => {
     messagesScrollRef.current = element;
     setMessagesScrollParent(element);
   }, []);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const previousMessageScrollTargetRef = useRef<{
     chatId: number;
     messageCount: number;
@@ -5244,10 +5244,10 @@ export function App() {
       let settleTimer = 0;
       let resizeObserver: ResizeObserver | null = null;
       const scrollToLatestMessage = () => {
+        messagesVirtuosoRef.current?.autoscrollToBottom();
         const container = messagesScrollRef.current;
         if (container) {
           container.scrollTop = container.scrollHeight;
-          messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "auto" });
         }
       };
       const scheduleScrollToLatestMessage = () => {
@@ -9468,6 +9468,7 @@ export function App() {
           <div ref={olderMessagesSentinelRef} aria-hidden="true" style={{ height: 1 }} />
           <Virtuoso
             key={currentChat.conversationId || currentChat.id}
+            ref={messagesVirtuosoRef}
             customScrollParent={messagesScrollParent ?? undefined}
             data={currentChat.msgs}
             computeItemKey={(index, message) => message.id || index}
@@ -9809,7 +9810,6 @@ export function App() {
             </div>
           )}
 
-            <div ref={messagesEndRef} />
           </div>
         </div>
 

@@ -14,7 +14,7 @@ import {
 } from "./services/time.js";
 import { selectChatMessageLayout } from "./services/chatMessageLayout.js";
 import { shouldFollowMessageListChange } from "./services/messageScroll.js";
-import { isWorkspaceDeepLink } from "./services/workspaceLinks.js";
+import { clearWorkspaceDeepLink, isWorkspaceDeepLink } from "./services/workspaceLinks.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { getBrowserPushStatus } from "./services/pushNotifications.js";
 import { hasVisibleNotes } from "./services/notesContent.js";
@@ -830,7 +830,7 @@ function readActiveCallSession(): StoredActiveCallSession | null {
 export function App() {
   const queryClient = useQueryClient();
   // Navigation & View
-  const [activeTab, setActiveTab] = useState<TabType>(() => {
+  const [activeTab, setActiveTabState] = useState<TabType>(() => {
     if (
       typeof window !== "undefined" &&
       isWorkspaceDeepLink(window.location.search, window.location.hash)
@@ -839,6 +839,19 @@ export function App() {
     }
     return storage.getActiveTab();
   });
+  const setActiveTab = useCallback((tab: TabType) => {
+    if (tab !== "workspace" && typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (clearWorkspaceDeepLink(url)) {
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`,
+        );
+      }
+    }
+    setActiveTabState(tab);
+  }, []);
   useEffect(() => {
     storage.saveActiveTab(activeTab);
   }, [activeTab]);

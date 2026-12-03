@@ -1577,8 +1577,7 @@ export function App() {
     (currentChat.type === "locked" && currentChat.unlockedType === "group");
   const isCurrentChatMessagesLoading = Boolean(
     currentChat.conversationId &&
-    loadingMessagesConversationId === currentChat.conversationId &&
-    currentChat.msgs.length === 0
+    loadingMessagesConversationId === currentChat.conversationId
   );
   const isCurrentChatRestricted = currentChat.type === "locked" && unlockedChatId !== currentChat.id;
   const currentGroupOnlineCount = currentChat.type === "group"
@@ -3992,7 +3991,7 @@ export function App() {
 
   useEffect(() => {
     const sentinel = olderMessagesSentinelRef.current;
-    if (!sentinel || !messagesScrollParent || !hasOlderMessages) return;
+    if (!sentinel || !messagesScrollParent || !hasOlderMessages || isCurrentChatMessagesLoading) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) void loadOlderMessages();
     }, {
@@ -4001,7 +4000,7 @@ export function App() {
     });
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [firstMessageItemIndex, hasOlderMessages, loadOlderMessages, messagesScrollParent]);
+  }, [firstMessageItemIndex, hasOlderMessages, isCurrentChatMessagesLoading, loadOlderMessages, messagesScrollParent]);
 
   useEffect(() => {
     setIsTyping(typingConversationIds.has(String(currentChat.conversationId || currentChat.id)));
@@ -9483,7 +9482,7 @@ export function App() {
           aria-live="polite"
         >
           <div className="msgs-content" ref={messagesContentRef}>
-            {isCurrentChatMessagesLoading && (
+            {isCurrentChatMessagesLoading ? (
               <div className="message-skeleton-list" role="status" aria-label="Loading messages">
                 {[0, 1, 2, 3, 4, 5].map((index) => (
                   <div
@@ -9500,16 +9499,17 @@ export function App() {
                   </div>
                 ))}
               </div>
-            )}
-          {showOlderMessagesSkeleton && (
-            <div className="message-skeleton-row incoming" role="status" aria-label="Loading earlier messages">
-              <span className="message-skeleton-bubble">
-                <span className="message-skeleton-line message-skeleton-line-primary shimmer" />
-              </span>
-            </div>
-          )}
-          <div ref={olderMessagesSentinelRef} aria-hidden="true" style={{ height: 1 }} />
-          <Virtuoso<ChatMessage, ChatMessageListContext>
+            ) : (
+              <>
+                {showOlderMessagesSkeleton && (
+                  <div className="message-skeleton-row incoming" role="status" aria-label="Loading earlier messages">
+                    <span className="message-skeleton-bubble">
+                      <span className="message-skeleton-line message-skeleton-line-primary shimmer" />
+                    </span>
+                  </div>
+                )}
+                <div ref={olderMessagesSentinelRef} aria-hidden="true" style={{ height: 1 }} />
+                <Virtuoso<ChatMessage, ChatMessageListContext>
             key={currentChat.conversationId || currentChat.id}
             ref={messagesVirtuosoRef}
             customScrollParent={messagesScrollParent ?? undefined}
@@ -9849,7 +9849,9 @@ export function App() {
               </React.Fragment>
             );
             }}
-          />
+                />
+              </>
+            )}
 
           </div>
         </div>

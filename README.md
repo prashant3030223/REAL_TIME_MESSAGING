@@ -44,6 +44,14 @@ warning or uninterrupted calls.
 - Group owners and admins can manage messaging, media, member, and conversation
   settings; the API enforces these permissions.
 
+### Story music
+
+- Story music search uses the Apple/iTunes catalog and can optionally merge
+  Spotify track-catalog results through RapidAPI.
+- Spotify results include track links; playable previews are included only when
+  available from Spotify's response or a matching iTunes result. This is catalog
+  search, not full Spotify playback or Spotify account sign-in.
+
 ### Calls and network recovery
 
 - WebRTC voice and video calls, call history, and an in-call DTMF keypad.
@@ -168,6 +176,8 @@ frontend `VITE_*` variables.
 | `TRUST_PROXY` | Configure trusted reverse-proxy headers when deployed behind a proxy. |
 | `SMS_HORIZON_TOKEN`, `SMS_HORIZON_USER`, `SMS_HORIZON_SENDER_ID`, `SMS_HORIZON_TID` | Phone OTP delivery. |
 | `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME` | Password-reset email delivery. |
+| `RAPIDAPI_KEY` or `SPOTIFY_RAPIDAPI_KEY` | Optional RapidAPI key for Spotify track-catalog results in story music search. Used by the API server only. |
+| `RAPIDAPI_SPOTIFY_HOST` | Optional RapidAPI host override; defaults to `spotify23.p.rapidapi.com`. |
 | `TURNIX_API_TOKEN` | Server-side retrieval of short-lived TURN credentials. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Private Cloudflare R2 attachment storage. |
 | `VAPID_PUBLIC`, `VAPID_PRIVATE`, `VAPID_SUBJECT` | Browser/PWA Web Push. Keep the private key server-side. |

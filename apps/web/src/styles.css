@@ -1302,6 +1302,17 @@ textarea:focus-visible {
   border: 1px solid var(--line);
 }
 
+.chat-message-list-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-message-bottom-space {
+  flex: 0 0 12px;
+  height: 12px;
+}
+
 .typing i {
   width: 7px;
   height: 7px;

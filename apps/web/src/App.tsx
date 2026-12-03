@@ -132,6 +132,28 @@ export interface ChatMessage {
   isDeleted?: boolean;
 }
 
+type ChatMessageListContext = {
+  isTyping: boolean;
+  typingLabel: string;
+};
+
+function ChatMessageListFooter({ context }: { context: ChatMessageListContext }) {
+  return (
+    <div className="chat-message-list-footer">
+      {context.isTyping && (
+        <div className="typing" role="status" aria-label={context.typingLabel}>
+          <i />
+          <i />
+          <i />
+        </div>
+      )}
+      <div className="chat-message-bottom-space" aria-hidden="true" />
+    </div>
+  );
+}
+
+const CHAT_MESSAGE_LIST_COMPONENTS = { Footer: ChatMessageListFooter };
+
 type MessageHistoryPage = {
   messages?: Array<{
     id?: string;
@@ -9466,7 +9488,7 @@ export function App() {
             </div>
           )}
           <div ref={olderMessagesSentinelRef} aria-hidden="true" style={{ height: 1 }} />
-          <Virtuoso
+          <Virtuoso<ChatMessage, ChatMessageListContext>
             key={currentChat.conversationId || currentChat.id}
             ref={messagesVirtuosoRef}
             customScrollParent={messagesScrollParent ?? undefined}
@@ -9476,8 +9498,13 @@ export function App() {
             initialTopMostItemIndex={Math.max(0, currentChat.msgs.length - 1)}
             increaseViewportBy={{ top: 600, bottom: 400 }}
             followOutput="auto"
+            context={{
+              isTyping,
+              typingLabel: `${currentChat.nick || currentChat.n} is typing`,
+            }}
+            components={CHAT_MESSAGE_LIST_COMPONENTS}
             itemContent={(idx, m) => {
-            const layout = messageLayouts[idx];
+            const layout = messageLayouts[idx - firstMessageItemIndex];
             const isMe = layout?.isOutgoing ?? m.type === "me";
             const dateDivider = layout?.dateDivider ?? "";
             const isCallSummary = /^(?:voice|video) call ·/i.test(m.text.trim());
@@ -9801,14 +9828,6 @@ export function App() {
             );
             }}
           />
-
-          {isTyping && (
-            <div className="typing" role="status" aria-label={`${currentChat.nick || currentChat.n} is typing`}>
-              <i />
-              <i />
-              <i />
-            </div>
-          )}
 
           </div>
         </div>

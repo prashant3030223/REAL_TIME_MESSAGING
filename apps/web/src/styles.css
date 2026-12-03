@@ -816,7 +816,7 @@ textarea:focus-visible {
 
 .message-entry.cluster-middle,
 .message-entry.cluster-last {
-  margin-top: 1px;
+  margin-top: 6px;
 }
 
 .message-entry.is-outgoing {

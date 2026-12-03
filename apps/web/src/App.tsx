@@ -7908,7 +7908,7 @@ export function App() {
       return;
     }
     const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const peerAvatar = matchedUser?.avatar;
+    const peerAvatar = matchedUser?.avatar || matchedChat?.avatar;
     if (!realtime.sendCallInvite(callId, name, type === "video", peerAvatar, targetUserId)) {
       showToast("Call not started. Check your connection and try again.");
       return;

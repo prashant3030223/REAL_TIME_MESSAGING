@@ -73,7 +73,7 @@ export function CallModal({
   initialDuration = 0,
   onHangup,
   peerName = "Peer",
-  peerAvatar = "/avatars/boy.png",
+  peerAvatar,
   isVideo = true,
   participants = [],
   availableContacts = [],
@@ -1171,6 +1171,9 @@ export function CallModal({
   const callTitle = remoteParticipants.length > 1
     ? `Group call · ${remoteParticipants.length + 1}`
     : remoteParticipants[0]?.displayName || peerName;
+  const callPeerAvatar = remoteParticipants.length === 1
+    ? remoteParticipants[0]?.avatar || peerAvatar
+    : peerAvatar;
   const reachedCallLimit = remoteParticipants.length + pendingInviteIds.size >= 9;
   const matchingContacts = availableContacts
     .filter((contact) => {
@@ -1261,7 +1264,7 @@ export function CallModal({
         {/* Top Floating Call Bar */}
         <div className="call-top-bar">
           <div className="call-peer-badge">
-            <img className="call-peer-avatar" src={getSafeAvatar(peerAvatar, callTitle)} alt="" />
+            <img className="call-peer-avatar" src={getSafeAvatar(callPeerAvatar, callTitle)} alt="" />
             <div className="call-peer-copy">
               <span className="peer-name">{callTitle}</span>
               <span className={`call-status-pill ${isCallConnected ? "is-connected" : callConnectionState === "failed" ? "is-failed" : ""}`}>
@@ -1363,7 +1366,7 @@ export function CallModal({
           <div className="remote-video-frame">
             <div className={`remote-participants-grid ${remoteParticipants.length > 1 ? "is-group" : ""}`}>
               {remoteParticipants.length === 0 && (
-                renderCallStatusPlaceholder(peerAvatar, callTitle)
+                renderCallStatusPlaceholder(callPeerAvatar || "", callTitle)
               )}
               {remoteParticipants.map((participant) => {
                 const stream = remoteStreams[participant.id];
@@ -1381,7 +1384,7 @@ export function CallModal({
                       />
                     ) : (
                       remoteParticipants.length === 1
-                        ? renderCallStatusPlaceholder(participant.avatar, callTitle)
+                        ? renderCallStatusPlaceholder(callPeerAvatar || "", callTitle)
                         : (
                           <div className="remote-participant-placeholder">
                             <img src={getSafeAvatar(participant.avatar, participant.displayName)} alt="" />

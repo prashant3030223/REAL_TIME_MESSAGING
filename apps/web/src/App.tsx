@@ -1228,9 +1228,19 @@ export function App() {
 
   const handleSignOut = async () => {
     try {
-      const response = await fetch("/api/auth/logout", { method: "POST" });
+      const response = await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
       if (!response.ok) {
-        throw new Error("Could not sign out. Please try again.");
+        const result = await response.json().catch(() => ({})) as {
+          error?: { message?: string };
+          message?: string;
+        };
+        throw new Error(
+          result.error?.message || result.message || "Could not sign out. Please try again."
+        );
       }
     } catch (error) {
       console.error("Could not sign out:", error);

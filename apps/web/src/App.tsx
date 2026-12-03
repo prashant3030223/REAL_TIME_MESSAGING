@@ -9504,7 +9504,8 @@ export function App() {
             }}
             components={CHAT_MESSAGE_LIST_COMPONENTS}
             itemContent={(idx, m) => {
-            const layout = messageLayouts[idx - firstMessageItemIndex];
+            const messageIndex = idx - firstMessageItemIndex;
+            const layout = messageLayouts[messageIndex];
             const isMe = layout?.isOutgoing ?? m.type === "me";
             const dateDivider = layout?.dateDivider ?? "";
             const isCallSummary = /^(?:voice|video) call ·/i.test(m.text.trim());
@@ -9581,7 +9582,7 @@ export function App() {
                       visible: true,
                       x: Math.max(8, Math.min(e.clientX, window.innerWidth - 268)),
                       y: Math.min(e.clientY, window.innerHeight - 320),
-                      msgIndex: idx,
+                      msgIndex: messageIndex,
                       extended: false,
                     });
                   }}
@@ -9602,7 +9603,7 @@ export function App() {
                         visible: true,
                         x: Math.max(8, Math.min(rect.left, window.innerWidth - 268)),
                         y: Math.min(rect.bottom + 4, window.innerHeight - 320),
-                        msgIndex: idx,
+                        msgIndex: messageIndex,
                         extended: false,
                       });
                     }}

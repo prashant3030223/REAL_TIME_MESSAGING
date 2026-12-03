@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch as fetch } from "../services/api.js";
+import { isWorkspaceInviteUrl } from "../services/workspaceLinks.js";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -104,7 +105,11 @@ export function renderMessageLinks(text: string): ReactNode {
         key={`${urlIndex}-${preview.url}`}
         className="message-link"
         href={preview.url}
-        target="_blank"
+        target={
+          typeof window !== "undefined" && isWorkspaceInviteUrl(preview.url, window.location.origin)
+            ? "_self"
+            : "_blank"
+        }
         rel="noopener noreferrer"
       >
         {linkText}
@@ -205,7 +210,11 @@ export function LinkPreviewCard({
         <a
           className="link-preview-url"
           href={preview.url}
-          target="_blank"
+          target={
+            typeof window !== "undefined" && isWorkspaceInviteUrl(preview.url, window.location.origin)
+              ? "_self"
+              : "_blank"
+          }
           rel="noopener noreferrer"
         >
           {preview.url}

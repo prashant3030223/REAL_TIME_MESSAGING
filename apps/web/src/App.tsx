@@ -14,6 +14,7 @@ import {
 } from "./services/time.js";
 import { selectChatMessageLayout } from "./services/chatMessageLayout.js";
 import { shouldFollowMessageListChange } from "./services/messageScroll.js";
+import { isWorkspaceDeepLink } from "./services/workspaceLinks.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { getBrowserPushStatus } from "./services/pushNotifications.js";
 import { hasVisibleNotes } from "./services/notesContent.js";
@@ -829,7 +830,15 @@ function readActiveCallSession(): StoredActiveCallSession | null {
 export function App() {
   const queryClient = useQueryClient();
   // Navigation & View
-  const [activeTab, setActiveTab] = useState<TabType>(() => storage.getActiveTab());
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    if (
+      typeof window !== "undefined" &&
+      isWorkspaceDeepLink(window.location.search, window.location.hash)
+    ) {
+      return "workspace";
+    }
+    return storage.getActiveTab();
+  });
   useEffect(() => {
     storage.saveActiveTab(activeTab);
   }, [activeTab]);
@@ -1547,7 +1556,11 @@ export function App() {
   useEffect(() => {
     if (!cachedLastConversationId || isConversationListLoading) return;
     const url = new URL(window.location.href);
-    if (url.searchParams.has("conversation") || url.searchParams.has("tab")) return;
+    if (
+      url.searchParams.has("conversation") ||
+      url.searchParams.has("tab") ||
+      isWorkspaceDeepLink(url.search, url.hash)
+    ) return;
     const cachedChat = chats.find((chat) =>
       chat.conversationId === cachedLastConversationId && chat.type !== "locked"
     );
@@ -1560,6 +1573,10 @@ export function App() {
   useEffect(() => {
     if (isConversationListLoading) return;
     const url = new URL(window.location.href);
+    if (isWorkspaceDeepLink(url.search, url.hash)) {
+      setActiveTab("workspace");
+      return;
+    }
     const conversationId = url.searchParams.get("conversation");
     if (conversationId) {
       const target = chats.find((chat) => chat.conversationId === conversationId);
@@ -1945,11 +1962,17 @@ export function App() {
 
   useEffect(() => {
     const openWorkspaceFromInvite = () => {
-      if (window.location.hash === "#workspace") setActiveTab("workspace");
+      if (isWorkspaceDeepLink(window.location.search, window.location.hash)) {
+        setActiveTab("workspace");
+      }
     };
     openWorkspaceFromInvite();
     window.addEventListener("hashchange", openWorkspaceFromInvite);
-    return () => window.removeEventListener("hashchange", openWorkspaceFromInvite);
+    window.addEventListener("popstate", openWorkspaceFromInvite);
+    return () => {
+      window.removeEventListener("hashchange", openWorkspaceFromInvite);
+      window.removeEventListener("popstate", openWorkspaceFromInvite);
+    };
   }, []);
 
   useEffect(() => {

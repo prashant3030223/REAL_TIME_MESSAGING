@@ -13,6 +13,7 @@ import {
   formatLastSeen,
 } from "./services/time.js";
 import { selectChatMessageLayout } from "./services/chatMessageLayout.js";
+import { shouldFollowMessageListChange } from "./services/messageScroll.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "./components/LinkPreview.js";
 import { getBrowserPushStatus } from "./services/pushNotifications.js";
 import { hasVisibleNotes } from "./services/notesContent.js";
@@ -3483,6 +3484,20 @@ export function App() {
     messagesScrollRef.current = element;
     setMessagesScrollParent(element);
   }, []);
+  const isNearBottomRef = useRef(true);
+  useEffect(() => {
+    if (!messagesScrollParent) return;
+    const updateIsNearBottom = () => {
+      const remainingScroll =
+        messagesScrollParent.scrollHeight -
+        messagesScrollParent.scrollTop -
+        messagesScrollParent.clientHeight;
+      isNearBottomRef.current = remainingScroll <= 96;
+    };
+    updateIsNearBottom();
+    messagesScrollParent.addEventListener("scroll", updateIsNearBottom, { passive: true });
+    return () => messagesScrollParent.removeEventListener("scroll", updateIsNearBottom);
+  }, [messagesScrollParent]);
   const previousMessageScrollTargetRef = useRef<{
     chatId: number;
     messageCount: number;
@@ -5235,22 +5250,28 @@ export function App() {
     return () => window.clearTimeout(worker);
   }, [chats]);
 
-  // Open visible chats at the latest message without jumping on edits or reactions.
+  // Open chats at the latest message; follow updates only when near the bottom.
   useLayoutEffect(() => {
     const previousTarget = previousMessageScrollTargetRef.current;
     const lastMessageId = currentChat.msgs.at(-1)?.id;
     const isVisible = activeTab === "chats" && isChatPaneVisible;
     const becameVisible = isVisible && !previousTarget?.isVisible;
     const typingStarted = isTyping && !previousTarget?.isTyping;
+    const shouldFollowMessageList = previousTarget
+      ? shouldFollowMessageListChange({
+          previousMessageCount: previousTarget.messageCount,
+          messageCount: currentChat.msgs.length,
+          previousLastMessageId: previousTarget.lastMessageId,
+          lastMessageId,
+          isNearBottom: isNearBottomRef.current,
+        })
+      : false;
     const shouldScroll =
       !previousTarget ||
       previousTarget.chatId !== currentChat.id ||
       becameVisible ||
-      typingStarted ||
-      (
-        currentChat.msgs.length !== previousTarget.messageCount ||
-        lastMessageId !== previousTarget.lastMessageId
-      );
+      (typingStarted && isNearBottomRef.current) ||
+      shouldFollowMessageList;
     previousMessageScrollTargetRef.current = {
       chatId: currentChat.id,
       messageCount: currentChat.msgs.length,

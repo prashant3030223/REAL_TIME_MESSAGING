@@ -1305,6 +1305,10 @@ textarea:focus-visible {
   gap: 6px;
 }
 
+.chat-message-list-footer .typing {
+  margin-top: 8px;
+}
+
 .chat-message-bottom-space {
   flex: 0 0 12px;
   height: 12px;

@@ -748,15 +748,12 @@ textarea:focus-visible {
   top: 0;
   z-index: 4;
   width: fit-content;
-  align-self: center;
-  margin-right: auto;
-  margin-left: auto;
+  margin: 8px auto;
   font-size: 12px;
   color: var(--mut);
   padding: 3px 12px;
   border-radius: 99px;
   background: var(--glass2);
-  margin: 8px 0;
 }
 
 .m {

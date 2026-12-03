@@ -10272,7 +10272,7 @@ body[data-wp="mesh"]::before {
   }
 
   .chat .day {
-    margin: 8px 0 12px;
+    margin: 8px auto 12px;
     padding: 4px 13px;
     border: 1px solid var(--line);
     background: rgba(35, 38, 50, 0.82);

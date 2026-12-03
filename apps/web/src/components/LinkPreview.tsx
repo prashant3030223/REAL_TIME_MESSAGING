@@ -53,7 +53,11 @@ function fetchLinkPreview(url: string): Promise<LinkPreview> {
   const pending = pendingLinkPreviews.get(url);
   if (pending) return pending;
 
-  const request = fetch(`/api/link-previews?url=${encodeURIComponent(url)}`)
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 4_000);
+  const request = fetch(`/api/link-previews?url=${encodeURIComponent(url)}`, {
+    signal: controller.signal,
+  })
     .then(async (response) => {
       if (!response.ok) throw new Error("Could not load preview metadata.");
       const body = await response.json() as { preview?: LinkPreview };
@@ -74,7 +78,10 @@ function fetchLinkPreview(url: string): Promise<LinkPreview> {
       });
       return body.preview;
     })
-    .finally(() => pendingLinkPreviews.delete(url));
+    .finally(() => {
+      window.clearTimeout(timeout);
+      pendingLinkPreviews.delete(url);
+    });
   pendingLinkPreviews.set(url, request);
   return request;
 }
@@ -117,10 +124,12 @@ export function LinkPreviewCard({
   preview,
   className,
   onDismiss,
+  onSizeChange,
 }: {
   preview: LinkPreview;
   className: string;
   onDismiss?: () => void;
+  onSizeChange?: () => void;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [metadata, setMetadata] = useState<LinkPreview | null>(null);
@@ -129,25 +138,25 @@ export function LinkPreviewCard({
 
   useEffect(() => {
     let active = true;
-    let timer: number | undefined;
     setMetadata(null);
     setPreviewUnavailable(false);
     const loadPreview = () => {
       setPreviewLoading(true);
-      timer = window.setTimeout(() => {
-        void fetchLinkPreview(preview.url)
-          .then(
-            (result) => {
-              if (active) setMetadata(result);
-            },
-            () => {
-              if (active) setPreviewUnavailable(true);
-            },
-          )
-          .finally(() => {
-            if (active) setPreviewLoading(false);
-          });
-      }, 500);
+      void fetchLinkPreview(preview.url)
+        .then(
+          (result) => {
+            if (active) setMetadata(result);
+          },
+          () => {
+            if (active) setPreviewUnavailable(true);
+          },
+        )
+        .finally(() => {
+          if (active) {
+            setPreviewLoading(false);
+            onSizeChange?.();
+          }
+        });
     };
 
     const element = cardRef.current;
@@ -165,16 +174,14 @@ export function LinkPreviewCard({
       return () => {
         active = false;
         observer.disconnect();
-        if (timer !== undefined) window.clearTimeout(timer);
       };
     }
 
     loadPreview();
     return () => {
       active = false;
-      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [preview.url]);
+  }, [onSizeChange, preview.url]);
 
   const thumbnail =
     metadata?.thumbnail && /^data:image\/(?:jpeg|png|webp|gif);base64,/i.test(metadata.thumbnail)
@@ -182,8 +189,16 @@ export function LinkPreviewCard({
       : undefined;
 
   return (
-    <div ref={cardRef} className={`link-preview-card ${className}`}>
-      {thumbnail && <img className="link-preview-thumbnail" src={thumbnail} alt="" loading="lazy" />}
+    <div ref={cardRef} className={`link-preview-card ${className}`} aria-busy={previewLoading}>
+      {thumbnail && (
+        <img
+          className="link-preview-thumbnail"
+          src={thumbnail}
+          alt=""
+          loading="lazy"
+          onLoad={onSizeChange}
+        />
+      )}
       <div className="link-preview-copy">
         <strong className="link-preview-title">{metadata?.title || preview.hostname}</strong>
         {metadata?.description && <span className="link-preview-description">{metadata.description}</span>}
@@ -196,7 +211,6 @@ export function LinkPreviewCard({
           {preview.url}
         </a>
         <span className="link-preview-host">{preview.hostname}</span>
-        {previewLoading && <span className="link-preview-status">Loading preview…</span>}
         {previewUnavailable && <span className="link-preview-status">Preview details unavailable</span>}
       </div>
       {onDismiss && (

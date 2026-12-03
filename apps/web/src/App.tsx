@@ -64,6 +64,7 @@ import {
 } from "./services/messageCursor.js";
 import type { AvatarConfig } from "./services/avatarConfig.js";
 import type {
+  Attachment,
   CallParticipant,
   Conversation,
   ConversationMember,
@@ -125,8 +126,11 @@ export interface ChatMessage {
   audioUrl?: string;
   audioName?: string;
   audioDuration?: string;
+  attachments?: Attachment[];
   pollData?: PollDataItem;
   linkPreviewDisabled?: boolean;
+  isForwarded?: boolean;
+  forwardingCaption?: string;
   expiresAt?: number;
   scheduledFor?: number;
   isEdited?: boolean;
@@ -171,6 +175,9 @@ type MessageHistoryPage = {
     audioUrl?: string;
     audioDuration?: string;
     voiceNote?: { audioUrl?: string; durationSec?: number };
+    metadata?: { isForwarded?: boolean; forwardingCaption?: string };
+    isForwarded?: boolean;
+    forwardingCaption?: string;
     pollData?: PollDataItem;
     poll?: { question?: string; options?: PollOptionItem[]; multipleAnswers?: boolean };
     reactions?: Record<string, string[]>;
@@ -178,7 +185,7 @@ type MessageHistoryPage = {
     isEdited?: boolean;
     isDeleted?: boolean;
     expiresAt?: string;
-    attachments?: Array<{ type?: string; name?: string; size?: string; sizeBytes?: number; url?: string }>;
+    attachments?: Array<Attachment & { sizeBytes?: number }>;
   }>;
   hasMore?: boolean;
   nextCursor?: string | null;
@@ -682,6 +689,7 @@ function mapHistoryMessage(
       : {}),
     status,
     replyTo,
+    attachments: message.attachments,
     image: message.image || (attachment?.type === "image" ? attachment.url : undefined),
     imageName: attachment?.type === "image" ? attachment.name : undefined,
     doc: message.doc || (attachment?.type === "file" && attachment.url
@@ -693,13 +701,16 @@ function mapHistoryMessage(
           dataUrl: attachment.url,
         }
       : undefined),
-    audioUrl: message.audioUrl || message.voiceNote?.audioUrl,
+    audioUrl: message.audioUrl || message.voiceNote?.audioUrl ||
+      (attachment?.type === "audio" ? attachment.url : undefined),
     audioName: attachment?.type === "audio" ? attachment.name : undefined,
     audioDuration: message.audioDuration || (
       message.voiceNote?.durationSec !== undefined ? `${message.voiceNote.durationSec}s` : undefined
     ),
     pollData,
     linkPreviewDisabled: message.linkPreviewDisabled,
+    isForwarded: message.isForwarded === true || message.metadata?.isForwarded === true,
+    forwardingCaption: message.forwardingCaption ?? message.metadata?.forwardingCaption,
     ...(Object.keys(reactions).length > 0 ? { reactions } : {}),
     isEdited: message.isEdited,
     isDeleted: message.isDeleted,
@@ -1772,6 +1783,8 @@ export function App() {
 
   // Forward Modal
   const [forwardModalMsg, setForwardModalMsg] = useState<ChatMessage | null>(null);
+  const [forwardingChatId, setForwardingChatId] = useState<number | null>(null);
+  const forwardRequestIdsRef = useRef(new Map<string, string>());
 
   // Call System Overlay
   const [storedActiveCallSession] = useState(readActiveCallSession);
@@ -3484,6 +3497,14 @@ export function App() {
     setMessagesScrollParent(element);
   }, []);
   const isNearBottomRef = useRef(true);
+  const followLatestMessageIfNearBottom = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (!isNearBottomRef.current) return;
+      messagesVirtuosoRef.current?.autoscrollToBottom();
+      const container = messagesScrollRef.current;
+      if (container) container.scrollTop = container.scrollHeight;
+    });
+  }, []);
   useEffect(() => {
     if (!messagesScrollParent) return;
     const updateIsNearBottom = () => {
@@ -4304,10 +4325,13 @@ export function App() {
         audioUrl: msg.audioUrl,
         audioName: msg.audioName,
         audioDuration: msg.audioDuration,
+        attachments: msg.attachments,
         reactions: msg.reactions,
         replyTo: msg.replyTo,
         pollData: msg.pollData,
         linkPreviewDisabled: msg.linkPreviewDisabled === true,
+        isForwarded: msg.isForwarded === true,
+        forwardingCaption: typeof msg.forwardingCaption === "string" ? msg.forwardingCaption : undefined,
       };
       if (!isChatMuted(incomingChat)) {
         soundFx.playReceived();
@@ -5255,6 +5279,10 @@ export function App() {
     const lastMessageId = currentChat.msgs.at(-1)?.id;
     const isVisible = activeTab === "chats" && isChatPaneVisible;
     const becameVisible = isVisible && !previousTarget?.isVisible;
+    const forceScrollToLatest =
+      !previousTarget ||
+      previousTarget.chatId !== currentChat.id ||
+      becameVisible;
     const typingStarted = isTyping && !previousTarget?.isTyping;
     const shouldFollowMessageList = previousTarget
       ? shouldFollowMessageListChange({
@@ -5266,9 +5294,7 @@ export function App() {
         })
       : false;
     const shouldScroll =
-      !previousTarget ||
-      previousTarget.chatId !== currentChat.id ||
-      becameVisible ||
+      forceScrollToLatest ||
       (typingStarted && isNearBottomRef.current) ||
       shouldFollowMessageList;
     previousMessageScrollTargetRef.current = {
@@ -5286,6 +5312,7 @@ export function App() {
       let settleTimer = 0;
       let resizeObserver: ResizeObserver | null = null;
       const scrollToLatestMessage = () => {
+        if (!forceScrollToLatest && !isNearBottomRef.current) return;
         messagesVirtuosoRef.current?.autoscrollToBottom();
         const container = messagesScrollRef.current;
         if (container) {
@@ -6573,6 +6600,269 @@ export function App() {
     afterSend?.();
 
 
+  };
+
+  const handleForwardMessage = async (target: ChatItem) => {
+    const sourceMessage = forwardModalMsg;
+    if (!sourceMessage || forwardingChatId !== null) return;
+    setForwardingChatId(target.id);
+
+    try {
+      if (isOffline) throw new Error("Connect to the internet before forwarding a message.");
+      if (target.blocked) throw new Error("Unblock this contact before forwarding a message.");
+      if (target.type === "locked" && unlockedChatId !== target.id) {
+        throw new Error("Unlock this chat before forwarding a message.");
+      }
+
+      const targetType = target.type === "locked" ? target.unlockedType ?? "dm" : target.type;
+      const targetPeer = platformUsers.find((user) =>
+        user.id === target.peerUserId ||
+        user.username.replace(/^@/, "").toLowerCase() ===
+          (target.peerUsername || target.n).replace(/^@/, "").toLowerCase() ||
+        user.displayName.trim().toLowerCase() === target.n.trim().toLowerCase()
+      );
+      const peerUserId = target.peerUserId || targetPeer?.id;
+      const peerUsername = target.peerUsername || targetPeer?.username;
+      let conversationId = target.conversationId;
+
+      if (!conversationId) {
+        if (targetType !== "dm" || !peerUserId) {
+          throw new Error("This chat is not connected to a registered account.");
+        }
+        const createResponse = await fetch("/api/conversations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: target.n,
+            type: "direct",
+            peerUserId,
+          }),
+        });
+        const createResult = await createResponse.json().catch(() => null) as {
+          conversation?: { id?: string };
+          error?: { message?: string };
+          message?: string;
+        } | null;
+        if (!createResponse.ok || !createResult?.conversation?.id) {
+          throw new Error(
+            createResult?.error?.message ||
+            createResult?.message ||
+            "Could not open this conversation."
+          );
+        }
+        conversationId = createResult.conversation.id;
+      }
+
+      let attachments = sourceMessage.attachments ?? [];
+      if (attachments.length === 0) {
+        const sourceMedia = sourceMessage.image
+          ? {
+              url: sourceMessage.image,
+              type: "image" as const,
+              name: sourceMessage.imageName || "Image",
+              size: "",
+            }
+          : sourceMessage.doc?.dataUrl
+            ? {
+                url: sourceMessage.doc.dataUrl,
+                type: "file" as const,
+                name: sourceMessage.doc.name,
+                size: sourceMessage.doc.size,
+              }
+            : sourceMessage.audioUrl
+              ? {
+                  url: sourceMessage.audioUrl,
+                  type: "audio" as const,
+                  name: sourceMessage.audioName || "Voice note",
+                  size: "",
+                }
+              : undefined;
+        if (sourceMedia) {
+          let sourcePath = sourceMedia.url;
+          if (!sourcePath.startsWith("/")) {
+            try {
+              sourcePath = new URL(sourcePath).pathname;
+            } catch {
+              throw new Error("This attachment cannot be forwarded.");
+            }
+          }
+          const attachmentMatch = /^\/api\/conversations\/[^/]+\/attachments\/([^/?#]+)$/.exec(sourcePath);
+          if (!attachmentMatch?.[1]) {
+            throw new Error("This attachment cannot be forwarded.");
+          }
+          attachments = [{
+            id: decodeURIComponent(attachmentMatch[1]),
+            storage: "r2",
+            type: sourceMedia.type,
+            name: sourceMedia.name,
+            size: sourceMedia.size,
+            url: sourceMedia.url,
+          }];
+        }
+      }
+
+      const forwardedPollData = sourceMessage.pollData
+        ? {
+            ...sourceMessage.pollData,
+            options: sourceMessage.pollData.options.map((option) => ({
+              ...option,
+              votes: [],
+            })),
+          }
+        : undefined;
+      const forwardRequestKey = `${sourceMessage.id}:${target.id}`;
+      const forwardedMessageId =
+        forwardRequestIdsRef.current.get(forwardRequestKey) ?? createUuid();
+      forwardRequestIdsRef.current.set(forwardRequestKey, forwardedMessageId);
+      const metadata = {
+        isForwarded: true,
+        ...(sourceMessage.forwardingCaption
+          ? { forwardingCaption: sourceMessage.forwardingCaption }
+          : {}),
+        ...(sourceMessage.linkPreviewDisabled ? { linkPreviewDisabled: true } : {}),
+        ...(forwardedPollData
+          ? {
+              poll: {
+                question: forwardedPollData.question,
+                options: forwardedPollData.options,
+                multipleAnswers: Boolean(forwardedPollData.multiple),
+              },
+            }
+          : {}),
+      };
+      const response = await fetch(
+        `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: forwardedMessageId,
+            idempotencyKey: forwardedMessageId,
+            text: sourceMessage.text,
+            metadata,
+            ...(attachments.length > 0 ? { attachments } : {}),
+          }),
+        },
+      );
+      const result = await response.json().catch(() => null) as {
+        message?: string | {
+          id?: string;
+          timestamp?: string;
+          attachments?: Attachment[];
+        };
+        error?: { message?: string };
+      } | null;
+      const savedMessage =
+        result?.message && typeof result.message === "object" ? result.message : undefined;
+      if (!response.ok || !savedMessage?.id) {
+        throw new Error(
+          result?.error?.message ||
+          (typeof result?.message === "string" ? result.message : undefined) ||
+          "Message could not be forwarded."
+        );
+      }
+
+      const sentAt = savedMessage.timestamp && !Number.isNaN(Date.parse(savedMessage.timestamp))
+        ? new Date(savedMessage.timestamp).toISOString()
+        : new Date().toISOString();
+      const sentAttachments = savedMessage.attachments ?? attachments;
+      const firstAttachment = sentAttachments[0];
+      const time = getNow();
+      const forwardedMessage: ChatMessage = {
+        id: savedMessage.id,
+        type: forwardedPollData ? "poll" : "me",
+        senderId: currentUserId ?? undefined,
+        senderName: userProfile.name,
+        senderAvatar: userProfile.avatar,
+        text: sourceMessage.text,
+        time,
+        createdAt: sentAt,
+        status: "sent",
+        attachments: sentAttachments,
+        image: firstAttachment?.type === "image"
+          ? firstAttachment.url
+          : sourceMessage.image,
+        imageName: firstAttachment?.type === "image"
+          ? firstAttachment.name
+          : sourceMessage.imageName,
+        doc: firstAttachment?.type === "file"
+          ? {
+              name: firstAttachment.name,
+              size: firstAttachment.size,
+              dataUrl: firstAttachment.url,
+            }
+          : sourceMessage.doc,
+        audioUrl: firstAttachment?.type === "audio"
+          ? firstAttachment.url
+          : sourceMessage.audioUrl,
+        audioName: firstAttachment?.type === "audio"
+          ? firstAttachment.name
+          : sourceMessage.audioName,
+        audioDuration: sourceMessage.audioDuration,
+        pollData: forwardedPollData,
+        linkPreviewDisabled: sourceMessage.linkPreviewDisabled,
+        isForwarded: true,
+        forwardingCaption: sourceMessage.forwardingCaption,
+      };
+
+      const previewText = sourceMessage.text ||
+        (sourceMessage.image ? "📷 Photo" : sourceMessage.doc ? "📄 Document" : sourceMessage.audioUrl ? "🎤 Voice note" : "Message");
+      setChats((previous) => {
+        const updated = previous.map((chat) => chat.id === target.id
+          ? {
+              ...chat,
+              ...(conversationId ? { conversationId } : {}),
+              ...(peerUserId ? { peerUserId } : {}),
+              ...(peerUsername ? { peerUsername } : {}),
+              last: `You: ${previewText}`,
+              t: formatConversationTimestamp(sentAt, new Date(lastSeenClock)),
+              lastMessageAt: sentAt,
+              msgs: chat.msgs.some((message) => message.id === forwardedMessage.id)
+                ? chat.msgs
+                : [...chat.msgs, forwardedMessage],
+            }
+          : chat);
+        const targetIndex = updated.findIndex((chat) => chat.id === target.id);
+        if (targetIndex <= 0) return updated;
+        return [updated[targetIndex]!, ...updated.slice(0, targetIndex), ...updated.slice(targetIndex + 1)];
+      });
+
+      realtime.send("chat:message", {
+        id: savedMessage.id,
+        conversationId,
+        conversationType: targetType === "group" ? "group" : "direct",
+        targetUserId: peerUserId,
+        targetUsername: peerUsername,
+        senderId: currentUserId || userProfile.user.replace(/^@/, "").toLowerCase(),
+        sender: userProfile.name,
+        senderName: userProfile.name,
+        senderUsername: userProfile.user.replace(/^@/, ""),
+        senderAvatar: userProfile.avatar || userProfile.name[0],
+        text: sourceMessage.text,
+        time,
+        createdAt: sentAt,
+        image: forwardedMessage.image,
+        imageName: forwardedMessage.imageName,
+        doc: forwardedMessage.doc,
+        audioUrl: forwardedMessage.audioUrl,
+        audioName: forwardedMessage.audioName,
+        audioDuration: forwardedMessage.audioDuration,
+        pollData: forwardedPollData,
+        attachments: sentAttachments,
+        linkPreviewDisabled: sourceMessage.linkPreviewDisabled,
+        isForwarded: true,
+        forwardingCaption: sourceMessage.forwardingCaption,
+      }, conversationId);
+
+      forwardRequestIdsRef.current.delete(forwardRequestKey);
+      showToast(`Message forwarded to ${target.nick || target.n}`);
+      setForwardModalMsg(null);
+    } catch (error) {
+      console.error("Could not forward message:", error);
+      showToast(error instanceof Error ? error.message : "Message could not be forwarded.");
+    } finally {
+      setForwardingChatId(null);
+    }
   };
 
   const persistBlockStatus = async (target: PlatformUser, shouldBlock: boolean, chat?: ChatItem) => {
@@ -9792,6 +10082,7 @@ export function App() {
                       key={preview.url}
                       preview={preview}
                       className="message-link-preview"
+                      onSizeChange={followLatestMessageIfNearBottom}
                     />
                   ))}
 
@@ -12671,55 +12962,38 @@ export function App() {
       {/* ===== Forward Message Modal ===== */}
       {forwardModalMsg && (
         <>
-          <div className="mib" onClick={() => setForwardModalMsg(null)} />
+          <div
+            className="mib"
+            onClick={() => {
+              if (forwardingChatId === null) setForwardModalMsg(null);
+            }}
+          />
           <div className="dlg glass" role="dialog">
             <h3 style={{ fontSize: 18, marginBottom: 8 }}>Forward message to</h3>
             <p className="pgs" style={{ margin: "0 0 14px" }}>
-              "{forwardModalMsg.text}"
+              "{forwardModalMsg.text || (forwardModalMsg.image ? "📷 Photo" : forwardModalMsg.doc ? "📄 Document" : forwardModalMsg.audioUrl ? "🎤 Voice note" : "Message")}"
             </p>
             <div className="dgo">
               {chats.map((c) => (
                 <button
                   key={c.id}
                   className="li"
-                  onClick={() => {
-                    const forwardedAt = new Date().toISOString();
-                    setChats((prev) =>
-                      prev.map((item) =>
-                        item.id === c.id
-                          ? {
-                              ...item,
-                              last: "You: " + forwardModalMsg.text,
-                              t: formatConversationTimestamp(forwardedAt, new Date(lastSeenClock)),
-                              lastMessageAt: forwardedAt,
-                              msgs: [
-                                ...item.msgs,
-                                {
-                                  id: "m_fwd_" + Date.now(),
-                                  type: "me",
-                                  text: forwardModalMsg.text,
-                                  time: getNow(),
-                                  image: forwardModalMsg.image,
-                                  doc: forwardModalMsg.doc,
-                                },
-                              ],
-                            }
-                          : item
-                      )
-                    );
-                    showToast(`Message forwarded to ${c.nick || c.n}`);
-                    setForwardModalMsg(null);
-                  }}
+                  disabled={forwardingChatId !== null}
+                  onClick={() => void handleForwardMessage(c)}
                 >
                   <div className="av" style={{ width: 36, height: 36, background: c.avatar ? "transparent" : c.c, fontSize: 14 }}>
                     {c.avatar ? <img className="nav-profile-photo" src={getSafeAvatar(c.avatar, c.n)} alt="" /> : c.i}
                   </div>
-                  <b>{c.nick || c.n}</b>
+                  <b>{forwardingChatId === c.id ? "Sending…" : c.nick || c.n}</b>
                 </button>
               ))}
             </div>
             <div className="dga">
-              <button className="btn ghost" onClick={() => setForwardModalMsg(null)}>
+              <button
+                className="btn ghost"
+                disabled={forwardingChatId !== null}
+                onClick={() => setForwardModalMsg(null)}
+              >
                 Cancel
               </button>
             </div>

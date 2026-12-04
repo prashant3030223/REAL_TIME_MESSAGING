@@ -791,6 +791,7 @@ export function createRealtimeGateway(
     const memberIds = new Set(membership.rows.map((member) => member.user_id));
 
     const conversationType = membership.rows[0]?.type === "direct" ? "direct" : "group";
+    const isDirectConversation = conversationType === "direct";
     const normalizedMessage: RealtimeMessage = message.type === "chat:message"
       ? {
           ...message,
@@ -807,7 +808,11 @@ export function createRealtimeGateway(
         clientId !== senderClientId &&
         client.userId &&
         memberIds.has(client.userId) &&
-        (message.type !== "chat:message" || client.subscribedConversationIds.has(conversationId)) &&
+        (
+          message.type !== "chat:message" ||
+          isDirectConversation ||
+          client.subscribedConversationIds.has(conversationId)
+        ) &&
         client.ws.readyState === WebSocket.OPEN
       ) {
           const recipientMembership = membership.rows.find((member) => member.user_id === client.userId);

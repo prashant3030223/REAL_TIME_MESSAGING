@@ -1001,6 +1001,98 @@ test("persisted group realtime is conversation-scoped and never falls back to a 
   }, database);
 });
 
+test("persisted direct messages reach online members before they subscribe to the conversation", async () => {
+  const senderId = "00000000-0000-4000-8000-000000000201";
+  const recipientId = "00000000-0000-4000-8000-000000000202";
+  const conversationId = "00000000-0000-4000-8000-000000000203";
+  const messageId = "00000000-0000-4000-8000-000000000204";
+  const usersByTokenHash = new Map<string, string>();
+  const makeToken = (userId: string) => {
+    const token = randomBytes(32).toString("base64url");
+    usersByTokenHash.set(createHash("sha256").update(token).digest("hex"), userId);
+    return token;
+  };
+  const senderToken = makeToken(senderId);
+  const recipientToken = makeToken(recipientId);
+  const database = {
+    query: async (sql: string, values: unknown[] = []) => {
+      if (sql.includes("SELECT user_id FROM app_sessions")) {
+        const userId = usersByTokenHash.get((values[0] as Buffer).toString("hex"));
+        return { rows: userId ? [{ user_id: userId }] : [] };
+      }
+      if (sql.includes("SELECT username, display_name, avatar, phone FROM app_users")) {
+        const userId = String(values[0]);
+        return {
+          rows: [{
+            username: userId === senderId ? "sender" : "recipient",
+            display_name: userId === senderId ? "Sender" : "Recipient",
+            avatar: null,
+            phone: null,
+          }],
+        };
+      }
+      if (sql.includes("LEFT JOIN app_messages message")) {
+        assert.deepEqual(values, [conversationId, senderId, messageId]);
+        return {
+          rows: [{
+            type: "direct",
+            role: "member",
+            message_sender_id: senderId,
+            message_text: "Hi",
+          }],
+        };
+      }
+      if (sql.includes("SELECT member.user_id, member.is_locked, conversation.type")) {
+        assert.deepEqual(values, [conversationId]);
+        return {
+          rows: [
+            { user_id: senderId, type: "direct", is_locked: false },
+            { user_id: recipientId, type: "direct", is_locked: false },
+          ],
+        };
+      }
+      if (sql.includes("FROM app_user_connections connection")) {
+        return { rows: [{ connected: true }] };
+      }
+      if (sql.includes("UPDATE app_message_receipts") || sql.includes("UPDATE app_messages")) {
+        return { rows: [], rowCount: 1 };
+      }
+      throw new Error(`Unexpected direct-message delivery query: ${sql}`);
+    },
+  } as unknown as Pool;
+
+  await withRealtimeServer(async (wsUrl) => {
+    const sender = createConnectedClient(wsUrl, senderToken);
+    const recipient = createConnectedClient(wsUrl, recipientToken);
+    await Promise.all([sender.openPromise, recipient.openPromise]);
+
+    const recipientMessage = recipient.waitFor((message) =>
+      message.type === "chat:message" && message.payload?.id === messageId
+    );
+    const senderDelivered = sender.waitFor((message) =>
+      message.type === "chat:delivered" && message.payload?.messageId === messageId
+    );
+    sender.ws.send(JSON.stringify({
+      type: "chat:message",
+      conversationId,
+      conversationType: "direct",
+      payload: {
+        id: messageId,
+        conversationId,
+        conversationType: "direct",
+        text: "Hi",
+      },
+    }));
+
+    const [received, delivered] = await Promise.all([recipientMessage, senderDelivered]);
+    assert.equal(received.payload.text, "Hi");
+    assert.equal(delivered.payload.status, "delivered");
+
+    sender.ws.close();
+    recipient.ws.close();
+  }, database);
+});
+
 test("WebSocket relays live workspace collaboration events to other clients", async () => {
   await withRealtimeServer(async (wsUrl) => {
     const sender = createConnectedClient(wsUrl);

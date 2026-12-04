@@ -760,6 +760,48 @@ test("database-backed conversations and messages require an authenticated sessio
   });
 });
 
+test("connection requests are created with one atomic database operation", async () => {
+  const sessionToken = randomBytes(32).toString("base64url");
+  const userId = "00000000-0000-4000-8000-000000000221";
+  const targetId = "00000000-0000-4000-8000-000000000222";
+  const requestId = "00000000-0000-4000-8000-000000000223";
+  const statements: string[] = [];
+  const database = {
+    query: async (sql: string, values: unknown[] = []) => {
+      statements.push(sql);
+      if (sql.includes("SELECT user_id FROM app_sessions")) {
+        return { rows: [{ user_id: userId }], rowCount: 1 };
+      }
+      assert.match(sql, /WITH target AS MATERIALIZED/);
+      assert.deepEqual(values, [userId, targetId]);
+      return {
+        rows: [{
+          target_exists: true,
+          is_blocked: false,
+          connected: false,
+          request_id: requestId,
+        }],
+        rowCount: 1,
+      };
+    },
+  } as unknown as Pool;
+
+  await withServer(database, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/connections/requests`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`,
+      },
+      body: JSON.stringify({ userId: targetId }),
+    });
+
+    assert.equal(response.status, 201);
+    assert.deepEqual(await response.json(), { requestId, status: "pending" });
+    assert.equal(statements.length, 2);
+  });
+});
+
 test("users can cancel sent requests and delete their own direct conversation", async () => {
   const sessionToken = randomBytes(32).toString("base64url");
   const userId = "00000000-0000-4000-8000-000000000221";

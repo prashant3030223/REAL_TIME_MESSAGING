@@ -125,66 +125,85 @@ export function createConnectionsRouter(
       next(new ApiError(400, "INVALID_CONNECTION_REQUEST", "Choose a valid user to connect with."));
       return;
     }
-    let client: PoolClient | undefined;
     try {
       const userId = await getUserId(request);
       if (userId === parsed.data.userId) {
         throw new ApiError(400, "INVALID_CONNECTION_REQUEST", "You cannot send a connection request to yourself.");
       }
-      if (await areUsersConnected(database!, userId, parsed.data.userId)) {
-        response.status(200).json({ connected: true });
-        return;
-      }
-
-      client = await database!.connect();
-      await client.query("BEGIN");
-      const target = await client.query("SELECT id FROM app_users WHERE id = $1", [parsed.data.userId]);
-      if (target.rows.length === 0) {
+      const requestResult = (await database!.query<{
+        target_exists: boolean;
+        is_blocked: boolean;
+        connected: boolean;
+        request_id: string | null;
+      }>(
+        `WITH target AS MATERIALIZED (
+           SELECT EXISTS (SELECT 1 FROM app_users WHERE id = $2::uuid) AS target_exists
+         ),
+         blocked AS MATERIALIZED (
+           SELECT EXISTS (
+             SELECT 1 FROM app_user_blocks
+             WHERE (blocker_id = $1::uuid AND blocked_id = $2::uuid)
+                OR (blocker_id = $2::uuid AND blocked_id = $1::uuid)
+           ) AS is_blocked
+         ),
+         existing_connection AS MATERIALIZED (
+           SELECT EXISTS (
+             SELECT 1 FROM app_user_connections
+             WHERE user_low = LEAST($1::uuid, $2::uuid)
+               AND user_high = GREATEST($1::uuid, $2::uuid)
+           ) AS is_connected
+         ),
+         reverse_request AS (
+           UPDATE app_contact_requests
+           SET status = 'accepted', updated_at = now()
+           WHERE sender_id = $2::uuid AND recipient_id = $1::uuid AND status = 'pending'
+             AND (SELECT target_exists FROM target)
+             AND NOT (SELECT is_blocked FROM blocked)
+             AND NOT (SELECT is_connected FROM existing_connection)
+           RETURNING id
+         ),
+         accepted_request AS (
+           UPDATE app_contact_requests
+           SET status = 'accepted', updated_at = now()
+           WHERE sender_id = $1::uuid AND recipient_id = $2::uuid AND status = 'pending'
+             AND EXISTS (SELECT 1 FROM reverse_request)
+           RETURNING id
+         ),
+         created_connection AS (
+           INSERT INTO app_user_connections (user_low, user_high)
+           SELECT LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid)
+           WHERE EXISTS (SELECT 1 FROM reverse_request)
+           ON CONFLICT DO NOTHING
+           RETURNING user_low
+         ),
+         created_request AS (
+           INSERT INTO app_contact_requests (sender_id, recipient_id)
+           SELECT $1::uuid, $2::uuid
+           WHERE (SELECT target_exists FROM target)
+             AND NOT (SELECT is_blocked FROM blocked)
+             AND NOT (SELECT is_connected FROM existing_connection)
+             AND NOT EXISTS (SELECT 1 FROM reverse_request)
+           ON CONFLICT (sender_id, recipient_id)
+           DO UPDATE SET status = 'pending', updated_at = now()
+           RETURNING id
+         )
+         SELECT target.target_exists, blocked.is_blocked,
+                (existing_connection.is_connected OR EXISTS (SELECT 1 FROM reverse_request)) AS connected,
+                (SELECT id FROM created_request) AS request_id
+         FROM target CROSS JOIN blocked CROSS JOIN existing_connection`,
+        [userId, parsed.data.userId],
+      )).rows[0];
+      if (!requestResult?.target_exists) {
         throw new ApiError(404, "USER_NOT_FOUND", "This user could not be found.");
       }
-      const blocked = await client.query(
-        `SELECT 1 FROM app_user_blocks
-         WHERE (blocker_id = $1 AND blocked_id = $2)
-            OR (blocker_id = $2 AND blocked_id = $1)`,
-        [userId, parsed.data.userId],
-      );
-      if (blocked.rows.length > 0) {
+      if (requestResult.is_blocked) {
         throw new ApiError(403, "CONNECTION_BLOCKED", "A connection request cannot be sent to this user.");
       }
-      const reverseRequest = await client.query<{ id: string }>(
-        `UPDATE app_contact_requests
-         SET status = 'accepted', updated_at = now()
-         WHERE sender_id = $1 AND recipient_id = $2 AND status = 'pending'
-         RETURNING id`,
-        [parsed.data.userId, userId],
-      );
-      if (reverseRequest.rows.length > 0) {
-        await client.query(
-          `UPDATE app_contact_requests
-           SET status = 'accepted', updated_at = now()
-           WHERE sender_id = $1 AND recipient_id = $2 AND status = 'pending'`,
-          [userId, parsed.data.userId],
-        );
-        await client.query(
-          `INSERT INTO app_user_connections (user_low, user_high)
-           VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid))
-           ON CONFLICT DO NOTHING`,
-          [userId, parsed.data.userId],
-        );
-        await client.query("COMMIT");
+      if (requestResult.connected) {
         response.status(200).json({ connected: true });
         return;
       }
 
-      const inserted = await client.query(
-        `INSERT INTO app_contact_requests (sender_id, recipient_id)
-         VALUES ($1, $2)
-         ON CONFLICT (sender_id, recipient_id)
-         DO UPDATE SET status = 'pending', updated_at = now()
-         RETURNING id`,
-        [userId, parsed.data.userId],
-      );
-      await client.query("COMMIT");
       if (notifyPushToUser) {
         void notifyPushToUser(parsed.data.userId, {
           type: "friend-request",
@@ -199,12 +218,9 @@ export function createConnectionsRouter(
           }, "Could not enqueue a connection request push notification");
         });
       }
-      response.status(201).json({ requestId: inserted.rows[0]?.id, status: "pending" });
+      response.status(201).json({ requestId: requestResult.request_id, status: "pending" });
     } catch (error) {
-      if (client) await client.query("ROLLBACK");
       next(error);
-    } finally {
-      client?.release();
     }
   });
 

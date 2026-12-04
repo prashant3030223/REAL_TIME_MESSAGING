@@ -386,19 +386,45 @@ export function ContactsView({
   const [isLookingUp, setIsLookingUp] = useState(false);
 
   async function sendConnectionRequest(user: User) {
+    if (sentUserIds.has(user.id)) return;
+    const optimisticRequestId = `pending-${user.id}`;
     setWorkingUserId(user.id);
     setConnectionError(null);
+    setSentRequests((previous) => [
+      ...previous,
+      {
+        id: optimisticRequestId,
+        userId: user.id,
+        displayName: user.displayName,
+        username: user.username,
+        avatar: user.avatar,
+        bio: user.bio,
+        email: user.email,
+        phone: user.phone,
+        profilePhotoProtection: user.profilePhotoProtection,
+      },
+    ]);
     try {
       const response = await fetch("/api/connections/requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId: user.id }),
       });
-      const result = await response.json() as { connected?: boolean; error?: { message?: string } };
+      const result = await response.json() as {
+        connected?: boolean;
+        requestId?: string;
+        error?: { message?: string };
+      };
       if (!response.ok) throw new Error(result.error?.message || "Could not send this connection request.");
-      await refreshConnectionData();
+      setSentRequests((previous) => result.connected
+        ? previous.filter((request) => request.id !== optimisticRequestId)
+        : previous.map((request) => request.id === optimisticRequestId && result.requestId
+          ? { ...request, id: result.requestId }
+          : request));
+      void refreshConnectionData();
       if (result.connected) await createConversationForUser(user);
     } catch (error) {
+      setSentRequests((previous) => previous.filter((request) => request.id !== optimisticRequestId));
       setConnectionError(error instanceof Error ? error.message : "Could not send this connection request.");
     } finally {
       setWorkingUserId(null);
@@ -876,7 +902,7 @@ export function ContactsView({
                               title={sentUserIds.has(u.id) ? "Connection request sent" : "Send connection request"}
                             >
                               <UserPlus size={14} />
-                              <span>{workingUserId === u.id ? "Sending..." : sentUserIds.has(u.id) ? "Request Sent" : "Connect"}</span>
+                              <span>{sentUserIds.has(u.id) ? "Request Sent" : workingUserId === u.id ? "Sending..." : "Connect"}</span>
                             </button>
                           </div>
                         </div>

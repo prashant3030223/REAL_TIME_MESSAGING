@@ -14,7 +14,7 @@ import type { PushNotificationPayload } from "../../apps/api/src/push.js";
 import type { R2AttachmentStorage } from "../../apps/api/src/objectStorage.js";
 
 async function withRealtimeServer(
-  run: (wsUrl: string) => Promise<void>,
+  run: (wsUrl: string, gateway: ReturnType<typeof createRealtimeGateway>) => Promise<void>,
   database?: Pool,
   notifyPushToUser?: (userId: string, payload: PushNotificationPayload) => Promise<void>,
   attachmentStorage?: R2AttachmentStorage,
@@ -34,7 +34,7 @@ async function withRealtimeServer(
   const wsUrl = `ws://127.0.0.1:${address.port}/ws`;
 
   try {
-    await run(wsUrl);
+    await run(wsUrl, gateway);
   } finally {
     gateway.shutdown();
     await new Promise<void>((resolve, reject) => {
@@ -165,6 +165,50 @@ test("WebSocket clients receive connection:ack and presence updates", async () =
     const offlinePresence = await offlinePresencePromise;
     assert.ok(!offlinePresence.payload.onlineUsers.some((u: any) => u.userId === "user-sarah"));
     c2.ws.close();
+  });
+});
+
+test("connection request events are delivered only to the intended user", async () => {
+  const recipientId = "recipient-user";
+  await withRealtimeServer(async (wsUrl, gateway) => {
+    const recipient = createConnectedClient(wsUrl);
+    const sender = createConnectedClient(wsUrl);
+    const otherUser = createConnectedClient(wsUrl);
+    const waitForPresence = (client: ReturnType<typeof createConnectedClient>, userId: string) =>
+      client.waitFor((message) => message.type === "presence:update" &&
+        message.payload.onlineUsers.some((user: any) => user.userId === userId));
+
+    await Promise.all([recipient.openPromise, sender.openPromise, otherUser.openPromise]);
+    const recipientPresence = waitForPresence(recipient, recipientId);
+    const senderPresence = waitForPresence(sender, "sender-user");
+    const otherPresence = waitForPresence(otherUser, "other-user");
+    recipient.ws.send(JSON.stringify({
+      type: "identify",
+      payload: { userId: recipientId, username: "recipient", displayName: "Recipient" },
+    }));
+    sender.ws.send(JSON.stringify({
+      type: "identify",
+      payload: { userId: "sender-user", username: "sender", displayName: "Sender" },
+    }));
+    otherUser.ws.send(JSON.stringify({
+      type: "identify",
+      payload: { userId: "other-user", username: "other", displayName: "Other" },
+    }));
+    await Promise.all([recipientPresence, senderPresence, otherPresence]);
+
+    const request = {
+      requestId: "request-123",
+      sender: { id: "sender-user", displayName: "Sender", username: "sender" },
+    };
+    const requestReceived = recipient.waitFor((message) => message.type === "connection:request");
+    gateway.notifyConnectionRequest(recipientId, request);
+
+    assert.deepEqual((await requestReceived).payload, request);
+    assert.equal(sender.hasMessage((message) => message.type === "connection:request"), false);
+    assert.equal(otherUser.hasMessage((message) => message.type === "connection:request"), false);
+    recipient.ws.close();
+    sender.ws.close();
+    otherUser.ws.close();
   });
 });
 

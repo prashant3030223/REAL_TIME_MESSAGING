@@ -46,6 +46,10 @@ export type AppDependencies = {
     isReacting: boolean;
   }) => Promise<void>;
   notifyDocumentAnnotation?: (payload: DocumentAnnotationEvent) => Promise<void>;
+  notifyConnectionRequest?: (
+    userId: string,
+    payload: { requestId: string; sender: { id: string; displayName: string; username: string } },
+  ) => void;
   pushDelivery?: { isConfigured: boolean; publicKey: string | null };
   secureCookies?: boolean;
   staticDir?: string;
@@ -65,6 +69,7 @@ export function createApp({
   notifyPushToUser,
   notifyMessageReaction,
   notifyDocumentAnnotation,
+  notifyConnectionRequest,
   pushDelivery = { isConfigured: false, publicKey: null },
   secureCookies = false,
   staticDir,
@@ -233,7 +238,12 @@ export function createApp({
   );
   app.use("/api/link-previews", createLinkPreviewsRouter(database, logger, linkPreviewFetcher));
   app.use("/api/calls", createCallsRouter(database, logger));
-  app.use("/api/connections", createConnectionsRouter(database, logger, notifyPushToUser));
+  app.use("/api/connections", createConnectionsRouter(
+    database,
+    logger,
+    notifyPushToUser,
+    notifyConnectionRequest,
+  ));
   app.use("/api/workspaces", createWorkspacesRouter(database, logger, onWorkspaceMembersChanged));
   app.use("/api/stories", createStoriesRouter(database, logger, attachmentStorage));
   app.use("/api/push", createPushRouter(database, logger, pushDelivery));

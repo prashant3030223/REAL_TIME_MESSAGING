@@ -3090,22 +3090,39 @@ export function createConversationsRouter(
       client = await database.connect();
       await client.query("BEGIN");
       transactionStarted = true;
-      const membership = await client.query(
-        "SELECT 1 FROM app_conversation_members WHERE conversation_id = $1 AND user_id = $2",
-        [conversationId, userId],
+      const target = await client.query<{
+        is_member: boolean;
+        message_exists: boolean;
+        metadata: Record<string, unknown> | null;
+      }>(
+        `SELECT
+           EXISTS (
+             SELECT 1 FROM app_conversation_members
+             WHERE conversation_id = $2 AND user_id = $3
+           ) AS is_member,
+           EXISTS (
+             SELECT 1 FROM app_messages
+             WHERE id = $1 AND conversation_id = $2
+           ) AS message_exists,
+           (
+             SELECT metadata FROM app_messages
+             WHERE id = $1 AND conversation_id = $2
+               AND EXISTS (
+                 SELECT 1 FROM app_conversation_members
+                 WHERE conversation_id = $2 AND user_id = $3
+               )
+             FOR UPDATE
+           ) AS metadata`,
+        [messageId, conversationId, userId],
       );
-      if (membership.rowCount === 0) {
+      const targetRow = target.rows[0];
+      if (!targetRow?.is_member) {
         throw new ApiError(404, "CONVERSATION_NOT_FOUND", "Conversation not found.");
       }
-      const message = await client.query<{ metadata: Record<string, unknown> }>(
-        "SELECT metadata FROM app_messages WHERE id = $1 AND conversation_id = $2 FOR UPDATE",
-        [messageId, conversationId],
-      );
-      const row = message.rows[0];
-      if (!row) {
+      if (!targetRow.message_exists) {
         throw new ApiError(404, "MESSAGE_NOT_FOUND", "Message not found.");
       }
-      const pollResult = PollSchema.safeParse(row.metadata?.["poll"]);
+      const pollResult = PollSchema.safeParse(targetRow.metadata?.["poll"]);
       if (!pollResult.success) {
         throw new ApiError(409, "POLL_NOT_FOUND", "This message does not contain a valid poll.");
       }

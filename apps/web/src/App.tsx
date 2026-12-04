@@ -49,6 +49,7 @@ import { createCompressedProfileAvatar } from "./services/avatarImage.js";
 import { DEFAULT_AVATAR_CONFIG } from "./services/avatarConfig.js";
 import { storage } from "./services/storage.js";
 import { isRemoteReaction } from "./services/reactions.js";
+import { restorePollVote, togglePollVote } from "./services/pollVotes.js";
 import { updateConversationForIncomingMessage } from "./services/conversationMessages.js";
 import { findLocalConversation } from "./services/chatIdentity.js";
 import {
@@ -1556,6 +1557,8 @@ export function App() {
   const [cachedLastConversationId, setCachedLastConversationId] = useState<string | null>(null);
   const [isConversationListLoading, setIsConversationListLoading] = useState(true);
   const [loadingMessagesConversationId, setLoadingMessagesConversationId] = useState<string | null>(null);
+  const [pendingPollVoteIds, setPendingPollVoteIds] = useState<Set<string>>(() => new Set());
+  const pendingPollVotesRef = useRef(new Set<string>());
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [showOlderMessagesSkeleton, setShowOlderMessagesSkeleton] = useState(false);
   const [firstMessageItemIndex, setFirstMessageItemIndex] = useState(1_000_000);
@@ -2439,6 +2442,7 @@ export function App() {
 
   // People Tab State (Real requests & connections)
   const [requests, setRequests] = useState<[string, string][]>([]);
+  const [connectionRefreshVersion, setConnectionRefreshVersion] = useState(0);
   const [sentRequests, setSentRequests] = useState<string[]>([]);
   const [connectionsList, setConnectionsList] = useState<[string, number, string][]>([]);
   const [connectionListStatus, setConnectionListStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -3215,7 +3219,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [isLoggedIn, showToast]);
+  }, [isLoggedIn, showToast, connectionRefreshVersion]);
 
   useEffect(() => {
     if (!isLoggedIn) {
@@ -4313,6 +4317,25 @@ export function App() {
     const unsubConnection = realtime.subscribe("connection:ack", () => {
       syncAllConversationsRef.current();
     });
+    const unsubConnectionRequest = realtime.subscribe("connection:request", (payload: any) => {
+      const requestId = payload?.requestId;
+      const sender = payload?.sender;
+      if (
+        typeof requestId !== "string" ||
+        typeof sender?.id !== "string" ||
+        typeof sender?.displayName !== "string" ||
+        typeof sender?.username !== "string"
+      ) return;
+
+      const senderName = sender.displayName || sender.username;
+      const senderUsername = `@${sender.username.replace(/^@/, "")}`;
+      incomingRequestIdsRef.current.set(normalizeConnectionIdentity(senderName), requestId);
+      incomingRequestIdsRef.current.set(normalizeConnectionIdentity(senderUsername), requestId);
+      setRequests((previous) => previous.some(
+        ([name]) => normalizeConnectionIdentity(name) === normalizeConnectionIdentity(senderName),
+      ) ? previous : [...previous, [senderName, senderUsername]]);
+      setConnectionRefreshVersion((version) => version + 1);
+    });
 
     // 1. Realtime Chat Messages
     const unsubMsg = realtime.subscribe("chat:message", (msg: any) => {
@@ -5207,6 +5230,7 @@ export function App() {
 
     return () => {
       unsubConnection();
+      unsubConnectionRequest();
       unsubMsg();
       unsubEdit();
       unsubDelete();
@@ -7378,6 +7402,36 @@ export function App() {
       showToast("This poll is not linked to a saved conversation yet.");
       return;
     }
+    if (pendingPollVotesRef.current.has(messageId)) return;
+    const message = chats.find((chat) => chat.conversationId === conversationId)
+      ?.msgs.find((item) => item.id === messageId);
+    const originalPoll = message?.pollData;
+    const voterId = currentUserId || userProfile.user.replace(/^@/, "").toLowerCase();
+    if (!originalPoll) return;
+    const optimisticOptions = togglePollVote(
+      originalPoll.options,
+      optionId,
+      voterId,
+      originalPoll.multiple === true,
+    );
+    if (!optimisticOptions) return;
+    const originallyVotedOptions = originalPoll.options;
+    pendingPollVotesRef.current.add(messageId);
+    setPendingPollVoteIds((previous) => new Set(previous).add(messageId));
+    setChats((previous) => previous.map((chat) =>
+      chat.conversationId === conversationId
+        ? {
+            ...chat,
+            msgs: chat.msgs.map((item) =>
+              item.id === messageId
+                ? { ...item, pollData: { ...originalPoll, options: optimisticOptions } }
+                : item
+            ),
+          }
+        : chat
+    ));
+    triggerHaptic(15);
+    soundFx.playReaction();
 
     try {
       const response = await fetch(
@@ -7385,10 +7439,7 @@ export function App() {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            optionId,
-            userId: currentUserId || userProfile.user.replace(/^@/, "").toLowerCase(),
-          }),
+          body: JSON.stringify({ optionId, userId: voterId }),
         },
       );
       const result = await response.json() as { poll?: unknown; error?: { message?: string } };
@@ -7413,10 +7464,32 @@ export function App() {
         optionId,
         poll: result.poll,
       }, conversationId);
-      triggerHaptic(15);
-      soundFx.playReaction();
     } catch (error) {
+      setChats((previous) => previous.map((chat) =>
+        chat.conversationId === conversationId
+          ? {
+              ...chat,
+              msgs: chat.msgs.map((item) => {
+                if (item.id !== messageId || !item.pollData) return item;
+                return {
+                  ...item,
+                  pollData: {
+                    ...item.pollData,
+                    options: restorePollVote(item.pollData.options, originallyVotedOptions, voterId),
+                  },
+                };
+              }),
+            }
+          : chat
+      ));
       showToast(error instanceof Error ? error.message : "Could not save your poll vote.");
+    } finally {
+      pendingPollVotesRef.current.delete(messageId);
+      setPendingPollVoteIds((previous) => {
+        const next = new Set(previous);
+        next.delete(messageId);
+        return next;
+      });
     }
   };
 
@@ -10044,6 +10117,7 @@ export function App() {
                           <button
                             key={opt.id}
                             type="button"
+                            disabled={pendingPollVoteIds.has(m.id)}
                             className="opt"
                             style={{
                               borderColor: hasVoted ? "var(--acc)" : undefined,

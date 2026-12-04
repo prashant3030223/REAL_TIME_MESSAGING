@@ -38,6 +38,10 @@ async function withServer(
       isReacting: boolean;
     }) => Promise<void>;
     notifyDocumentAnnotation?: (payload: DocumentAnnotationEvent) => Promise<void>;
+    notifyConnectionRequest?: (
+      userId: string,
+      payload: { requestId: string; sender: { id: string; displayName: string; username: string } },
+    ) => void;
     pushDelivery?: { isConfigured: boolean; publicKey: string | null };
     attachmentStorage?: R2AttachmentStorage;
     linkPreviewFetcher?: LinkPreviewFetcher;
@@ -765,6 +769,8 @@ test("connection requests are created with one atomic database operation", async
   const userId = "00000000-0000-4000-8000-000000000221";
   const targetId = "00000000-0000-4000-8000-000000000222";
   const requestId = "00000000-0000-4000-8000-000000000223";
+  let notifiedRecipient: string | undefined;
+  let notificationPayload: unknown;
   const statements: string[] = [];
   const database = {
     query: async (sql: string, values: unknown[] = []) => {
@@ -780,6 +786,8 @@ test("connection requests are created with one atomic database operation", async
           is_blocked: false,
           connected: false,
           request_id: requestId,
+          sender_display_name: "Request Sender",
+          sender_username: "request_sender",
         }],
         rowCount: 1,
       };
@@ -799,6 +807,16 @@ test("connection requests are created with one atomic database operation", async
     assert.equal(response.status, 201);
     assert.deepEqual(await response.json(), { requestId, status: "pending" });
     assert.equal(statements.length, 2);
+  }, {
+    notifyConnectionRequest: (recipientId, payload) => {
+      notifiedRecipient = recipientId;
+      notificationPayload = payload;
+    },
+  });
+  assert.equal(notifiedRecipient, targetId);
+  assert.deepEqual(notificationPayload, {
+    requestId,
+    sender: { id: userId, displayName: "Request Sender", username: "request_sender" },
   });
 });
 
@@ -2042,11 +2060,16 @@ test("poll votes persist atomically and a single-choice vote moves between optio
       if (query === "BEGIN" || query === "COMMIT" || query === "ROLLBACK") {
         return { rows: [], rowCount: 0 };
       }
-      if (query.includes("FROM app_conversation_members")) {
-        return { rows: [{}], rowCount: 1 };
-      }
-      if (query.includes("SELECT metadata FROM app_messages")) {
-        return { rows: [{ metadata: { poll: storedPoll } }], rowCount: 1 };
+      if (query.includes("AS is_member") && query.includes("AS message_exists")) {
+        assert.deepEqual(values, [messageId, conversationId, currentUserId]);
+        return {
+          rows: [{
+            is_member: true,
+            message_exists: true,
+            metadata: { poll: storedPoll },
+          }],
+          rowCount: 1,
+        };
       }
       if (query.includes("SET metadata = jsonb_set") && query.includes("'{poll}'")) {
         assert.deepEqual(values.slice(0, 2), [messageId, conversationId]);

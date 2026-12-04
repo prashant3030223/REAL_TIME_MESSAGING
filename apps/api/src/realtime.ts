@@ -203,6 +203,13 @@ export function createRealtimeGateway(
     }
   }
 
+  function notifyConnectionRequest(
+    userId: string,
+    payload: { requestId: string; sender: { id: string; displayName: string; username: string } },
+  ): void {
+    sendToUsers(new Set([userId]), { type: "connection:request", payload });
+  }
+
   function isRealtimeUserOnline(userId: string): boolean {
     return Array.from(clients.values()).some((client) =>
       client.userId === userId && client.ws.readyState === WebSocket.OPEN
@@ -2860,6 +2867,7 @@ export function createRealtimeGateway(
     broadcastMessageDeleted,
     broadcastMessageReaction,
     broadcastDocumentAnnotation,
+    notifyConnectionRequest,
     isUserFocused,
   };
 }

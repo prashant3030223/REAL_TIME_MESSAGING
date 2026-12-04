@@ -36,6 +36,10 @@ export function createConnectionsRouter(
   database: Pool | undefined,
   logger: AppLogger,
   notifyPushToUser?: (userId: string, payload: PushNotificationPayload) => Promise<void>,
+  notifyConnectionRequest?: (
+    userId: string,
+    payload: { requestId: string; sender: { id: string; displayName: string; username: string } },
+  ) => void,
 ) {
   const router = Router();
 
@@ -135,9 +139,15 @@ export function createConnectionsRouter(
         is_blocked: boolean;
         connected: boolean;
         request_id: string | null;
+        sender_display_name: string;
+        sender_username: string;
       }>(
         `WITH target AS MATERIALIZED (
            SELECT EXISTS (SELECT 1 FROM app_users WHERE id = $2::uuid) AS target_exists
+         ),
+         sender AS MATERIALIZED (
+           SELECT id, display_name AS sender_display_name, username AS sender_username
+           FROM app_users WHERE id = $1::uuid
          ),
          blocked AS MATERIALIZED (
            SELECT EXISTS (
@@ -189,8 +199,9 @@ export function createConnectionsRouter(
          )
          SELECT target.target_exists, blocked.is_blocked,
                 (existing_connection.is_connected OR EXISTS (SELECT 1 FROM reverse_request)) AS connected,
-                (SELECT id FROM created_request) AS request_id
-         FROM target CROSS JOIN blocked CROSS JOIN existing_connection`,
+                (SELECT id FROM created_request) AS request_id,
+                sender.sender_display_name, sender.sender_username
+         FROM target CROSS JOIN blocked CROSS JOIN existing_connection CROSS JOIN sender`,
         [userId, parsed.data.userId],
       )).rows[0];
       if (!requestResult?.target_exists) {
@@ -217,6 +228,23 @@ export function createConnectionsRouter(
             errorName: error instanceof Error ? error.name : "UnknownError",
           }, "Could not enqueue a connection request push notification");
         });
+      }
+      if (notifyConnectionRequest && requestResult.request_id) {
+        try {
+          notifyConnectionRequest(parsed.data.userId, {
+            requestId: requestResult.request_id,
+            sender: {
+              id: userId,
+              displayName: requestResult.sender_display_name,
+              username: requestResult.sender_username,
+            },
+          });
+        } catch (error) {
+          logger.warn({
+            userId: parsed.data.userId,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          }, "Could not deliver a realtime connection request");
+        }
       }
       response.status(201).json({ requestId: requestResult.request_id, status: "pending" });
     } catch (error) {

@@ -71,6 +71,7 @@ import { AudioPlayer } from "../components/AudioPlayer.js";
 import { getLinkPreviews, LinkPreviewCard, renderMessageLinks } from "../components/LinkPreview.js";
 import { soundFx } from "../services/soundFx.js";
 import { realtime } from "../services/realtime.js";
+import { restorePollVote, togglePollVote } from "../services/pollVotes.js";
 import { getSafeAvatar } from "../services/avatars.js";
 import { updateMessageReaction } from "../services/reactions.js";
 import { InviteLinkManualCopy } from "../components/InviteLinkManualCopy.js";
@@ -1688,8 +1689,27 @@ export function ChatsView({
     const conversationId = activeConv.id;
     const message = (messages[conversationId] ?? []).find((item) => item.id === msgId);
     if (!message?.poll || !message.poll.options.some((option) => option.id === optionId)) return;
+    const originalOptions = message.poll.options;
+    const optimisticOptions = togglePollVote(
+      originalOptions,
+      optionId,
+      currentUser.id,
+      message.poll.multipleAnswers === true,
+    );
+    if (!optimisticOptions) return;
 
     setPendingPollVoteId(msgId);
+    onUpdateMessages?.((previous) => {
+      const list = previous[conversationId];
+      if (!list) return previous;
+      return {
+        ...previous,
+        [conversationId]: list.map((item) => item.id === msgId && item.poll
+          ? { ...item, poll: { ...item.poll, options: optimisticOptions } }
+          : item),
+      };
+    });
+    soundFx.playReceived();
     try {
       const response = await fetch(
         `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(msgId)}/poll-votes`,
@@ -1719,8 +1739,23 @@ export function ChatsView({
         { messageId: msgId, conversationId, optionId, poll: result.poll },
         conversationId
       );
-      soundFx.playReceived();
     } catch (error) {
+      onUpdateMessages?.((previous) => {
+        const list = previous[conversationId];
+        if (!list) return previous;
+        return {
+          ...previous,
+          [conversationId]: list.map((item) => item.id === msgId && item.poll
+            ? {
+                ...item,
+                poll: {
+                  ...item.poll,
+                  options: restorePollVote(item.poll.options, originalOptions, currentUser.id),
+                },
+              }
+            : item),
+        };
+      });
       setCopiedToast(error instanceof Error ? error.message : "Could not save your poll vote.");
       setTimeout(() => setCopiedToast(null), 2500);
     } finally {

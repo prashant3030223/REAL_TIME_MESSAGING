@@ -84,6 +84,7 @@ const app = createApp({
   notifyMessageDeleted: realtimeGateway.broadcastMessageDeleted,
   notifyMessageReaction: realtimeGateway.broadcastMessageReaction,
   notifyDocumentAnnotation: realtimeGateway.broadcastDocumentAnnotation,
+  notifyConnectionRequest: realtimeGateway.notifyConnectionRequest,
   ...(notifyPushToUser ? { notifyPushToUser } : {}),
   pushDelivery,
   ...(staticDir ? { staticDir } : {}),
